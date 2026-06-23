@@ -77,18 +77,33 @@ bool parseCoord(const std::string& s, std::size_t start, double& lat, double& lo
         } else if (c == 'N' || c == 'S' || c == 'E' || c == 'W'
                 || c == 'n' || c == 's' || c == 'e' || c == 'w') {
             if (!haveDigits) {
-                if (vIdx == 0)       latHem = static_cast<char>(std::toupper(c));
-                else if (vIdx == 3)  lonHem = static_cast<char>(std::toupper(c));
+                // Hemisphere arrived before any digits for this coord:
+                //   "DP S26:08:21 ..." → vIdx==0 → lat hemisphere prefix
+                //   "DP 26:08:21 S ..." → vIdx==3 → lat hemisphere (we
+                //                         just finished lat d/m/s)
+                //   "DP 26:08:21 S 028:14:46 E" → vIdx==6 → lon hemisphere
+                //                                 (just finished lon)
+                if      (vIdx == 0) latHem = static_cast<char>(std::toupper(c));
+                else if (vIdx == 3) latHem = static_cast<char>(std::toupper(c));
+                else if (vIdx == 6) lonHem = static_cast<char>(std::toupper(c));
                 else return false;
                 ++i; ++run; continue;
             }
             if (vIdx >= 6) return false;
             values[vIdx++] = num;
             num = 0; inNum = false;
+            // Hemisphere terminates the *current* coord's digits.
+            // If we're still inside the lat triplet (vIdx <= 3 after the
+            // bump above), this hemisphere closes lat. Otherwise it
+            // closes lon.
             const char h = static_cast<char>(std::toupper(c));
-            if (latHem == '\0')      latHem = h;
-            else if (lonHem == '\0') lonHem = h;
-            else return false;
+            if (vIdx <= 3) {
+                if (latHem != '\0') return false; // duplicate lat hemisphere
+                latHem = h;
+            } else {
+                if (lonHem != '\0') return false; // duplicate lon hemisphere
+                lonHem = h;
+            }
             haveDigits = false;
         } else if (c == ' ' || c == '\t') {
             if (inNum) {
@@ -171,7 +186,11 @@ std::vector<Airspace> OpenAirParser::parseString(const std::string& text) noexce
     std::string line;
     line.reserve(kLineBufBytes);
     std::size_t pos = 0;
-    while (pos <= text.size() && out.size() < kMaxAirspaces) {
+    // Bounded by text.size() and kMaxAirspaces (DO-178C §3.2). The
+    // `pos < text.size()` guard avoids an infinite loop when the
+    // input string is empty or ends without a trailing '\n' (a
+    // common case for hand-rolled snippets).
+    while (pos < text.size() && out.size() < kMaxAirspaces) {
         const std::size_t eol = text.find('\n', pos);
         const std::size_t end = (eol == std::string::npos) ? text.size() : eol;
         line.assign(text, pos, end - pos);

@@ -14,6 +14,9 @@
 .cxx
 local.properties
 
+# Host-side test build directory (Task 4 of Step 4).
+app/src/test/cpp/build/
+
 # Voluminous aeronautical data sets (kept on disk, not in source).
 Mil Flight Mission Planner/NASADEM_HGT_*/
 Mil Flight Mission Planner/ofmx_fa/
