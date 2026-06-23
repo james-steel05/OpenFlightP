@@ -24,6 +24,7 @@
 
 #include "core/Engine.hpp"
 #include "geometry/Quadtree.hpp"
+#include "geometry/Tessellator.hpp"
 #include "parser/AirspaceTypes.hpp"
 #include "parser/ObstacleParser.hpp"
 #include "parser/ObstacleTypes.hpp"
@@ -221,6 +222,31 @@ Java_com_openflightp_MainActivity_nativeQueryObstacles(JNIEnv* env, jclass,
         std::vector<jint> asJint(hits.size());
         for (std::size_t i = 0; i < hits.size(); ++i) asJint[i] = static_cast<jint>(hits[i]);
         env->SetIntArrayRegion(arr, 0, static_cast<jsize>(hits.size()), asJint.data());
+    }
+    return arr;
+}
+
+// ---------------------------------------------------------------------------
+// M3 — tessellation surface (Step 4)
+// ---------------------------------------------------------------------------
+
+// Triangulate the airspace at `index` and return a flat (lat, lon) float
+// array suitable for streaming to GL_FLOAT vertex attributes. Returns an
+// empty array on out-of-range index or degenerate polygon.
+JNIEXPORT jfloatArray JNICALL
+Java_com_openflightp_MainActivity_nativeTriangulateAirspace(
+    JNIEnv* env, jclass, jint index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= g_airspaces.size()) {
+        return env->NewFloatArray(0);
+    }
+    const auto& a = g_airspaces[static_cast<std::size_t>(index)];
+    const std::vector<float> flat =
+        aviation::geometry::Tessellator::trianguateFlat(a);
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(flat.size()));
+    if (arr == nullptr) return nullptr;
+    if (!flat.empty()) {
+        env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(flat.size()),
+                                 flat.data());
     }
     return arr;
 }

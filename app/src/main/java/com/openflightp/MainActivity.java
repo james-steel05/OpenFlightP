@@ -56,6 +56,12 @@ public class MainActivity extends AppCompatActivity {
         int airspaceCount = nativeLoadOpenAir(openAir.getAbsolutePath());
         int obstacleCount = nativeLoadObstacles(obstacles.getAbsolutePath());
         tv.append("  air=" + airspaceCount + " obs=" + obstacleCount);
+
+        // M3 / Step 4 smoke probe — triangulates the first airspace if any
+        // were loaded. Triangulation is one-shot at engine startup, not
+        // per-vertex, so calling it from onCreate is acceptable.
+        float[] tris = nativeTriangulateAirspace(0);
+        tv.append("  t0=" + (tris == null ? -1 : tris.length));
     }
 
     /**
@@ -98,4 +104,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** M3: query obstacles within radiusKm of (lat, lon). */
     public static native int[] nativeQueryObstacles(double lat, double lon, double radiusKm);
+
+    /** M3 / Step 4: triangulate the airspace at `index`; returns (lat, lon) float pairs. */
+    public static native float[] nativeTriangulateAirspace(int index);
 }
