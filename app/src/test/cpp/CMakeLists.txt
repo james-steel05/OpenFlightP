@@ -26,6 +26,8 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Tessellator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
 )
 
 add_library(aviation_host STATIC ${HOST_SOURCES})
@@ -34,6 +36,7 @@ target_include_directories(aviation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain"
     # app/src/test/cpp -> app/src/test -> app/src -> app -> repo root
     # -> third_party/earcut/include
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/earcut/include"
@@ -55,6 +58,10 @@ add_test(NAME openair_parse_test COMMAND openair_parse_test)
 add_executable(webmercator_test webmercator_test.cpp)
 target_link_libraries(webmercator_test PRIVATE aviation_host)
 add_test(NAME webmercator_test COMMAND webmercator_test)
+
+add_executable(hgt_parser_test hgt_parser_test.cpp)
+target_link_libraries(hgt_parser_test PRIVATE aviation_host)
+add_test(NAME hgt_parser_test COMMAND hgt_parser_test)
 
 # regional_downloader_test needs sqlite3 (for sqlite3_exec / sqlite3_free
 # used inline to set up the schema) and SqliteDb.cpp (for the SqliteDb
