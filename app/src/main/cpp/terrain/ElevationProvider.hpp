@@ -1,0 +1,64 @@
+// ElevationProvider.hpp — bounded HGT tile cache + bilinear query (M4 / Step 6)
+//
+// Satisfies: T-FR-04 ("Elevation Queries: Provide immediate bilinear
+//            interpolation functions to retrieve ground elevation in
+//            meters based on active coordinate parameters.").
+//
+// Holds up to kMaxHgtTiles HgtTile objects in memory and answers
+// queryElevation(lat, lon) by selecting the tile that contains the
+// point, sampling the four surrounding grid points, and bilinearly
+// interpolating. If the point falls outside every loaded tile, or
+// the surrounding samples are all kHgtNoData, returns NaN so the
+// caller can distinguish "not loaded" from "loaded and zero".
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "terrain/HgtTypes.hpp"
+
+namespace aviation::terrain {
+
+class ElevationProvider {
+public:
+    ElevationProvider() noexcept = default;
+    ~ElevationProvider() noexcept = default;
+
+    ElevationProvider(const ElevationProvider&)            = delete;
+    ElevationProvider& operator=(const ElevationProvider&) = delete;
+
+    // Parse the file at `path` and add it to the cache. Returns true
+    // on success. If the cache is full, replaces the oldest tile
+    // (FIFO — bounded memory, DO-178C §3.2). Path is stored so a
+    // reload can re-resolve the file.
+    bool load(const std::string& path) noexcept;
+
+    void clear() noexcept;
+    std::size_t size() const noexcept { return tiles_.size(); }
+
+    // Sample elevation in meters at (latSigned, lonSigned) with the
+    // project convention (South-positive latitude, East-positive
+    // longitude). Returns NaN if the point falls outside every
+    // loaded tile, or if all four corner samples are kHgtNoData.
+    double queryElevation(double latSigned, double lonSigned) const noexcept;
+
+    // FIFO replacement: each slot holds the path it was loaded from
+    // (for diagnostics) plus the parsed tile. The order of `tiles_`
+    // is oldest-first; the next eviction hits `tiles_.front()`.
+    // Exposed (public) so the translation-unit-local `findTile`
+    // helper in ElevationProvider.cpp can index the vector without
+    // needing a friend declaration.
+    struct Slot {
+        std::string path;
+        HgtTile     tile;
+    };
+
+private:
+    std::vector<Slot> tiles_;
+};
+
+} // namespace aviation::terrain
