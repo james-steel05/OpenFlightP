@@ -7,6 +7,8 @@ import android.widget.TextView;
 
 import com.openflightp.databinding.ActivityMainBinding;
 
+import java.io.File;
+
 public class MainActivity extends AppCompatActivity {
 
     // Step 1 (M1) of build_plan.md: load the C++20 native engine. The
@@ -30,6 +32,20 @@ public class MainActivity extends AppCompatActivity {
         // linkage, and System.loadLibrary call are all proven working.
         TextView tv = binding.sampleText;
         tv.setText(nativeHandshake());
+
+        // M2 storage wiring. Failure of any individual call is logged
+        // to logcat and the corresponding feature is silently disabled;
+        // the TextView is appended with the cache size once storage is
+        // up so the user can see it without needing logcat.
+        HttpClient http = new HttpClient();
+        nativeSetHttpClient(http);
+
+        File offline = new File(getFilesDir(), "offline.mbtiles");
+        File cache   = new File(getCacheDir(), "session_cache.db");
+        nativeOpenOfflineStore(offline.getAbsolutePath());
+        nativeOpenSessionCache(cache.getAbsolutePath());
+
+        tv.append("  cache=" + nativeGetCacheSize() + "B");
     }
 
     /**
@@ -39,4 +55,22 @@ public class MainActivity extends AppCompatActivity {
      * Java layer can confirm the native engine compiled and loaded.
      */
     public static native String nativeHandshake();
+
+    /** M2: hand the C++ NetworkFetcher a global ref to the Java HttpClient. */
+    public static native boolean nativeSetHttpClient(HttpClient client);
+
+    /** M2: open a local MBTiles file as the offline store. */
+    public static native boolean nativeOpenOfflineStore(String path);
+
+    /** M2: open session_cache.db and start the eviction worker. */
+    public static native boolean nativeOpenSessionCache(String path);
+
+    /**
+     * M2: fetch a tile. Returns null on miss at every routing level
+     * (offline, session cache, network).
+     */
+    public static native byte[] nativeFetchTile(int z, int x, int y);
+
+    /** M2: current session cache file size in bytes, or -1 if closed. */
+    public static native long nativeGetCacheSize();
 }
