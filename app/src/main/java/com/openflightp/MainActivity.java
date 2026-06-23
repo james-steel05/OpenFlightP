@@ -70,6 +70,11 @@ public class MainActivity extends AppCompatActivity {
         int dl = nativeDownloadRegion(-26.5, 27.5, -26.0, 28.5, 5, 5,
                                       regional.getAbsolutePath());
         tv.append("  dl=" + dl);
+
+        // M4 / Step 6 smoke probe — query an unloaded cache. Expected value
+        // is NaN; the call exercises the JNI path end-to-end.
+        double e = nativeQueryElevation(-26.1392, 28.2460);
+        tv.append("  e=" + (Double.isNaN(e) ? "NaN" : String.valueOf(e)));
     }
 
     /**
@@ -127,4 +132,14 @@ public class MainActivity extends AppCompatActivity {
         double maxLat, double maxLon,
         int zMin, int zMax,
         String outputPath);
+
+    /** M4 / Step 6: load a NASADEM .hgt tile into the elevation cache. */
+    public static native boolean nativeLoadHgt(String path);
+
+    /**
+     * M4 / Step 6: sample the elevation cache. Returns the bilinear-
+     * interpolated ground elevation in meters, or NaN if the point is
+     * outside every loaded tile. Lat is South-positive.
+     */
+    public static native double nativeQueryElevation(double lat, double lon);
 }

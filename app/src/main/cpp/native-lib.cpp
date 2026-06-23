@@ -1,8 +1,8 @@
 // native-lib.cpp — JNI handshake + storage + parser surface
-//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3)
+//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
-//            build_plan.md §3 Step 1 + Step 2 + Step 3
+//            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6
 //            requirements_spec.md §3.2 (Requirements Traceability — file tag)
 //
 // M1 wires the JNI handshake the Kotlin/Java wrapper uses to confirm
@@ -14,6 +14,9 @@
 //
 // M3 extends the JNI surface to expose the OpenAir + SACAA obstacle
 // parsers and the Quadtree spatial query.
+//
+// M4 extends the JNI surface to expose the ElevationProvider
+// (NASADEM .hgt tile cache + bilinear query).
 
 #include <jni.h>
 #include <android/log.h>
@@ -25,6 +28,7 @@
 #include "core/Engine.hpp"
 #include "geometry/Quadtree.hpp"
 #include "geometry/Tessellator.hpp"
+#include "terrain/ElevationProvider.hpp"
 #include "parser/AirspaceTypes.hpp"
 #include "parser/ObstacleParser.hpp"
 #include "parser/ObstacleTypes.hpp"
@@ -53,6 +57,9 @@ aviation::storage::CacheManager    g_cacheManager;
 // Process-wide parsed data (M3).
 std::vector<aviation::parser::Airspace> g_airspaces;
 aviation::geometry::Quadtree            g_obstacleTree;
+
+// Process-wide terrain cache (M4 / Step 6).
+aviation::terrain::ElevationProvider    g_elevation;
 
 // Bridge the aviation::core C++ façade to the Java side.
 jstring makeJString(JNIEnv* env, const std::string& value) noexcept {
@@ -286,6 +293,36 @@ Java_com_openflightp_MainActivity_nativeDownloadRegion(
                               static_cast<int>(zMax),
                               path);
     return static_cast<jint>(n);
+}
+
+// ---------------------------------------------------------------------------
+// M4 — Terrain awareness surface (Step 6)
+// ---------------------------------------------------------------------------
+
+// Load a NASADEM .hgt tile from disk and add it to the in-memory
+// elevation cache. Returns JNI_TRUE on success. The cache is bounded
+// at kMaxHgtTiles (oldest tile evicted FIFO when the cap is hit).
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeLoadHgt(JNIEnv* env, jclass,
+                                                jstring path) {
+    if (path == nullptr) return JNI_FALSE;
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cpath == nullptr) return JNI_FALSE;
+    const std::string p(cpath);
+    env->ReleaseStringUTFChars(path, cpath);
+    return g_elevation.load(p) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Sample the elevation cache at (lat, lon) in the project convention
+// (South-positive latitude, East-positive longitude). Returns the
+// bilinear-interpolated ground elevation in meters, or NaN if the
+// point falls outside every loaded tile, or all four surrounding
+// samples are voids.
+JNIEXPORT jdouble JNICALL
+Java_com_openflightp_MainActivity_nativeQueryElevation(JNIEnv*, jclass,
+                                                       jdouble lat, jdouble lon) {
+    return g_elevation.queryElevation(static_cast<double>(lat),
+                                      static_cast<double>(lon));
 }
 
 } // extern "C"
