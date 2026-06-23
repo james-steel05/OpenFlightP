@@ -32,6 +32,7 @@
 #include "storage/CacheManager.hpp"
 #include "storage/NetworkFetcher.hpp"
 #include "storage/OfflineStore.hpp"
+#include "storage/RegionalDownloader.hpp"
 #include "storage/SessionCache.hpp"
 #include "storage/TileProvider.hpp"
 
@@ -249,6 +250,42 @@ Java_com_openflightp_MainActivity_nativeTriangulateAirspace(
                                  flat.data());
     }
     return arr;
+}
+
+// ---------------------------------------------------------------------------
+// M2 — Regional downloader surface (Step 5)
+// ---------------------------------------------------------------------------
+
+// Batch download every tile in [zMin, zMax] that intersects the
+// bounding box (minLat, minLon, maxLat, maxLon) — note argument order
+// matches the project convention of South-positive latitude — into
+// a fresh MBTiles container at `outputPath`. Returns the number of
+// tiles successfully written (>= 0), or a negative error code:
+//   -1 — file / schema setup failed
+//   -3 — HttpClient not attached (call nativeSetHttpClient first)
+JNIEXPORT jint JNICALL
+Java_com_openflightp_MainActivity_nativeDownloadRegion(
+    JNIEnv* env, jclass,
+    jdouble minLat, jdouble minLon,
+    jdouble maxLat, jdouble maxLon,
+    jint    zMin,   jint    zMax,
+    jstring outputPath) {
+    if (outputPath == nullptr) return -1;
+    const char* cpath = env->GetStringUTFChars(outputPath, nullptr);
+    if (cpath == nullptr) return -1;
+    const std::string path(cpath);
+    env->ReleaseStringUTFChars(outputPath, cpath);
+
+    aviation::storage::RegionalDownloader dl;
+    const int n = dl.download(g_networkFetcher,
+                              static_cast<double>(minLat),
+                              static_cast<double>(maxLat),
+                              static_cast<double>(minLon),
+                              static_cast<double>(maxLon),
+                              static_cast<int>(zMin),
+                              static_cast<int>(zMax),
+                              path);
+    return static_cast<jint>(n);
 }
 
 } // extern "C"

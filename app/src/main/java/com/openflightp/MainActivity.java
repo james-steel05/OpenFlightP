@@ -62,6 +62,14 @@ public class MainActivity extends AppCompatActivity {
         // per-vertex, so calling it from onCreate is acceptable.
         float[] tris = nativeTriangulateAirspace(0);
         tv.append("  t0=" + (tris == null ? -1 : tris.length));
+
+        // M2 / Step 5 smoke probe — request a tiny z=5..5 download around
+        // Johannesburg. With no internet the count will be 0; the call exercises
+        // the bounding-box math + schema setup end-to-end.
+        File regional = new File(getFilesDir(), "regional_smoke.mbtiles");
+        int dl = nativeDownloadRegion(-26.5, 27.5, -26.0, 28.5, 5, 5,
+                                      regional.getAbsolutePath());
+        tv.append("  dl=" + dl);
     }
 
     /**
@@ -107,4 +115,16 @@ public class MainActivity extends AppCompatActivity {
 
     /** M3 / Step 4: triangulate the airspace at `index`; returns (lat, lon) float pairs. */
     public static native float[] nativeTriangulateAirspace(int index);
+
+    /**
+     * M2 / Step 5: batch-download every tile in [zMin, zMax] that intersects
+     * the bounding box into a fresh .mbtiles container at outputPath.
+     * Returns the number of tiles written, or a negative error code.
+     * Convention: lat is South-positive (matches OpenAir parser).
+     */
+    public static native int nativeDownloadRegion(
+        double minLat, double minLon,
+        double maxLat, double maxLon,
+        int zMin, int zMax,
+        String outputPath);
 }
