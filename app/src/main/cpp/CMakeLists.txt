@@ -25,7 +25,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # geometry/    — Quadtree + Web Mercator (Step 3)
 # third_party/ — SQLite3 amalgamation (used by Step 2; included now so the
 #                glob resolves once the file is dropped in without re-touching CMake).
-file(GLOB_RECURSE ENGINE_SOURCES
+#
+# CONFIGURE_DEPENDS makes CMake re-evaluate the glob on every build — without
+# it the source list is frozen at first configure time and newly added
+# files are silently ignored until the .cxx/ cache is wiped.
+file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
         "native-lib.cpp"
         "core/*.cpp"
         "storage/*.cpp"
