@@ -14,7 +14,7 @@
 #   ctest --test-dir app/src/test/cpp/build --output-on-failure
 
 cmake_minimum_required(VERSION 3.22.1)
-project(aviation_engine_host_tests CXX)
+project(aviation_engine_host_tests C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,3 +55,38 @@ add_test(NAME openair_parse_test COMMAND openair_parse_test)
 add_executable(webmercator_test webmercator_test.cpp)
 target_link_libraries(webmercator_test PRIVATE aviation_host)
 add_test(NAME webmercator_test COMMAND webmercator_test)
+
+# regional_downloader_test needs sqlite3 (for sqlite3_exec / sqlite3_free
+# used inline to set up the schema) and SqliteDb.cpp (for the SqliteDb
+# destructor / openReadWrite / openReadOnly symbols). We package them
+# into a static library so the archive (not a single object file)
+# handles circular symbol resolution between the amalgamation and the
+# thin wrapper. The Android build compiles the same two source files
+# into the same shared object; this just re-uses them for the host test.
+#   app/src/test/cpp -> app/src/test -> app/src -> app -> repo root -> third_party
+#
+# Tell CMake sqlite3.c is C source, not C++ — without this CMake
+# silently drops it from the build because the project is CXX-only.
+set(SQLITE_AMALGAMATION
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite/sqlite3.c")
+set_source_files_properties(${SQLITE_AMALGAMATION}
+    PROPERTIES LANGUAGE C)
+add_library(regional_host_sqlite STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/storage/SqliteDb.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
+    ${SQLITE_AMALGAMATION})
+target_include_directories(regional_host_sqlite PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/storage"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite"
+)
+target_compile_definitions(regional_host_sqlite PUBLIC
+    SQLITE_THREADSAFE=1
+    SQLITE_OMIT_LOAD_EXTENSION
+)
+target_compile_options(regional_host_sqlite PRIVATE -fno-exceptions -fno-rtti)
+
+add_executable(regional_downloader_test regional_downloader_test.cpp)
+target_link_libraries(regional_downloader_test PRIVATE regional_host_sqlite)
+add_test(NAME regional_downloader_test COMMAND regional_downloader_test)
