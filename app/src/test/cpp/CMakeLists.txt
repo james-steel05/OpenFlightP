@@ -24,6 +24,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # all storage/ files (those are exercised by the Android build).
 set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Tessellator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
 )
 
@@ -50,3 +51,7 @@ add_test(NAME tessellator_test COMMAND tessellator_test)
 add_executable(openair_parse_test openair_parse_test.cpp)
 target_link_libraries(openair_parse_test PRIVATE aviation_host)
 add_test(NAME openair_parse_test COMMAND openair_parse_test)
+
+add_executable(webmercator_test webmercator_test.cpp)
+target_link_libraries(webmercator_test PRIVATE aviation_host)
+add_test(NAME webmercator_test COMMAND webmercator_test)
