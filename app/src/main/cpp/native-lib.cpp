@@ -1,7 +1,8 @@
-// native-lib.cpp — JNI handshake + storage surface (M1 / Step 1, M2 / Step 2)
+// native-lib.cpp — JNI handshake + storage + parser surface
+//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
-//            build_plan.md §3 Step 1 + Step 2
+//            build_plan.md §3 Step 1 + Step 2 + Step 3
 //            requirements_spec.md §3.2 (Requirements Traceability — file tag)
 //
 // M1 wires the JNI handshake the Kotlin/Java wrapper uses to confirm
@@ -9,17 +10,24 @@
 //
 // M2 extends the JNI surface to expose the storage layer (offline
 // store, session cache, network fetcher, tile router) to the Java
-// MainActivity. The Java side calls nativeSetHttpClient once at
-// startup to hand the C++ NetworkFetcher a global ref to the Kotlin
-// HttpClient, then nativeOpenOfflineStore / nativeOpenSessionCache to
-// open the local data files.
+// MainActivity.
+//
+// M3 extends the JNI surface to expose the OpenAir + SACAA obstacle
+// parsers and the Quadtree spatial query.
 
 #include <jni.h>
 #include <android/log.h>
+#include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "core/Engine.hpp"
+#include "geometry/Quadtree.hpp"
+#include "parser/AirspaceTypes.hpp"
+#include "parser/ObstacleParser.hpp"
+#include "parser/ObstacleTypes.hpp"
+#include "parser/OpenAirParser.hpp"
 #include "storage/CacheManager.hpp"
 #include "storage/NetworkFetcher.hpp"
 #include "storage/OfflineStore.hpp"
@@ -39,6 +47,10 @@ aviation::storage::SessionCache    g_sessionCache;
 aviation::storage::NetworkFetcher  g_networkFetcher;
 aviation::storage::TileProvider    g_tileProvider;
 aviation::storage::CacheManager    g_cacheManager;
+
+// Process-wide parsed data (M3).
+std::vector<aviation::parser::Airspace> g_airspaces;
+aviation::geometry::Quadtree            g_obstacleTree;
 
 // Bridge the aviation::core C++ façade to the Java side.
 jstring makeJString(JNIEnv* env, const std::string& value) noexcept {
@@ -129,6 +141,88 @@ JNIEXPORT jlong JNICALL
 Java_com_openflightp_MainActivity_nativeGetCacheSize(JNIEnv*, jclass) {
     if (!g_sessionCache.isOpen()) return -1;
     return static_cast<jlong>(g_sessionCache.fileSizeBytes());
+}
+
+// ---------------------------------------------------------------------------
+// M3 — parser surface
+// ---------------------------------------------------------------------------
+
+// Load an OpenAir file from disk. Returns the number of airspaces parsed
+// (0 on failure).
+JNIEXPORT jint JNICALL
+Java_com_openflightp_MainActivity_nativeLoadOpenAir(JNIEnv* env, jclass, jstring path) {
+    if (path == nullptr) return 0;
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cpath == nullptr) return 0;
+    g_airspaces = aviation::parser::OpenAirParser::parseFile(cpath);
+    env->ReleaseStringUTFChars(path, cpath);
+    return static_cast<jint>(g_airspaces.size());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_openflightp_MainActivity_nativeCountAirspaces(JNIEnv*, jclass) {
+    return static_cast<jint>(g_airspaces.size());
+}
+
+// Load the SACAA obstacle CSV and build the Quadtree.
+JNIEXPORT jint JNICALL
+Java_com_openflightp_MainActivity_nativeLoadObstacles(JNIEnv* env, jclass, jstring path) {
+    if (path == nullptr) return 0;
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cpath == nullptr) return 0;
+    const auto obstacles = aviation::parser::ObstacleParser::parseFile(cpath);
+    env->ReleaseStringUTFChars(path, cpath);
+
+    g_obstacleTree.clear();
+    // Bounded loop (DO-178C §3.2). The parser already capped at
+    // kMaxObstacles; we further cap at the same bound as a safety belt.
+    std::uint32_t id = 0;
+    for (const auto& ob : obstacles) {
+        if (id >= aviation::parser::kMaxObstacles) break;
+        // Tiny AABB around the point (~50 m padding).
+        const double padLat = 0.0005;
+        const double padLon = 0.0005;
+        const aviation::geometry::Bounds<double> b{
+                ob.latDD - padLat, ob.latDD + padLat,
+                ob.lonDD - padLon, ob.lonDD + padLon
+        };
+        if (!g_obstacleTree.insert(b, id)) continue;
+        ++id;
+    }
+    return static_cast<jint>(g_obstacleTree.size());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_openflightp_MainActivity_nativeCountObstacles(JNIEnv*, jclass) {
+    return static_cast<jint>(g_obstacleTree.size());
+}
+
+// Query obstacles within `radiusKm` of (lat, lon). Returns a Java
+// int[] of ids. Empty array on no results.
+JNIEXPORT jintArray JNICALL
+Java_com_openflightp_MainActivity_nativeQueryObstacles(JNIEnv* env, jclass,
+                                                       jdouble lat, jdouble lon,
+                                                       jdouble radiusKm) {
+    // Rough degree conversion: 1° lat ≈ 111 km; 1° lon varies with cos(lat).
+    constexpr double kPi = 3.14159265358979323846;
+    const double cosLat = std::cos(lat * kPi / 180.0);
+    const double dLat = radiusKm / 111.0;
+    const double dLon = (cosLat > 1e-6) ? (radiusKm / (111.0 * cosLat)) : 1.0;
+    const aviation::geometry::Bounds<double> range{
+            lat - dLat, lat + dLat,
+            lon - dLon, lon + dLon
+    };
+    std::vector<std::uint32_t> hits;
+    g_obstacleTree.query(range, hits);
+
+    jintArray arr = env->NewIntArray(static_cast<jsize>(hits.size()));
+    if (arr == nullptr) return nullptr;
+    if (!hits.empty()) {
+        std::vector<jint> asJint(hits.size());
+        for (std::size_t i = 0; i < hits.size(); ++i) asJint[i] = static_cast<jint>(hits[i]);
+        env->SetIntArrayRegion(arr, 0, static_cast<jsize>(hits.size()), asJint.data());
+    }
+    return arr;
 }
 
 } // extern "C"

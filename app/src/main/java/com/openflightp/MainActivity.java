@@ -46,6 +46,16 @@ public class MainActivity extends AppCompatActivity {
         nativeOpenSessionCache(cache.getAbsolutePath());
 
         tv.append("  cache=" + nativeGetCacheSize() + "B");
+
+        // M3 wiring — optional data files. The OpenAir + obstacle files
+        // are not bundled in the APK so these calls will return 0 in a
+        // stock install; the methods exist so a future file-import flow
+        // can populate the engine without a rebuild.
+        File openAir  = new File(getFilesDir(), "openair.txt");
+        File obstacles = new File(getFilesDir(), "obstacles.csv");
+        int airspaceCount = nativeLoadOpenAir(openAir.getAbsolutePath());
+        int obstacleCount = nativeLoadObstacles(obstacles.getAbsolutePath());
+        tv.append("  air=" + airspaceCount + " obs=" + obstacleCount);
     }
 
     /**
@@ -73,4 +83,19 @@ public class MainActivity extends AppCompatActivity {
 
     /** M2: current session cache file size in bytes, or -1 if closed. */
     public static native long nativeGetCacheSize();
+
+    /** M3: parse an OpenAir airspace file. Returns airspaces parsed. */
+    public static native int nativeLoadOpenAir(String path);
+
+    /** M3: parsed-airspace count. */
+    public static native int nativeCountAirspaces();
+
+    /** M3: parse the SACAA obstacle CSV and build the Quadtree. */
+    public static native int nativeLoadObstacles(String path);
+
+    /** M3: obstacle count after parsing. */
+    public static native int nativeCountObstacles();
+
+    /** M3: query obstacles within radiusKm of (lat, lon). */
+    public static native int[] nativeQueryObstacles(double lat, double lon, double radiusKm);
 }
