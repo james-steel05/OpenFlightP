@@ -39,6 +39,14 @@ file(GLOB_RECURSE ENGINE_SOURCES
 # System.loadLibrary("aviation_engine") in the Kotlin/Java wrapper.
 add_library(aviation_engine SHARED ${ENGINE_SOURCES})
 
+# SQLite3 compile-time configuration.
+#   SQLITE_THREADSAFE=1        — multi-thread safety for the CacheManager worker
+#   SQLITE_OMIT_LOAD_EXTENSION — DO-178C: no third-party extension loading
+target_compile_definitions(aviation_engine PRIVATE
+        SQLITE_THREADSAFE=1
+        SQLITE_OMIT_LOAD_EXTENSION
+)
+
 # Include Path Identifiers — every sub-module reads its own header directory
 # as well as the project-wide `cpp/` and `third_party/` roots.
 target_include_directories(aviation_engine PRIVATE
