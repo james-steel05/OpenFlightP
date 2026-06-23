@@ -30,9 +30,24 @@ bool parseName(const std::string& path, double& southSigned,
     if (name.size() < 4) return false;
     const char ns = name[0];
     if (ns != 'N' && ns != 'S') return false;
-    const char ew = name[name.size() - 3];
-    if (ew != 'E' && ew != 'W') return false;
-    // Parse the two integer fields. They are zero-padded to 2 or 3
+    // Locate the E/W character by scanning from the start. NASADEM
+    // names follow the pattern `[NS]<lat><EW><lon>` where lat is 1-2
+    // digits and lon is 1-3 digits, so the E/W sits at position 2, 3,
+    // or 4 depending on padding. Don't hard-code its index from the
+    // string length — for size=7 ("S28E016") the trailing-3 trick
+    // picks up the leading '0' of "016" instead of the 'E' at index 3.
+    std::size_t ewPos = 0;
+    bool foundEw = false;
+    for (std::size_t i = 1; i < name.size(); ++i) {
+        if (name[i] == 'E' || name[i] == 'W') {
+            ewPos = i;
+            foundEw = true;
+            break;
+        }
+    }
+    if (!foundEw) return false;
+    const char ew = name[ewPos];
+    // Parse the two integer fields. They are zero-padded to 1-3
     // digits depending on the file naming — we don't care, std::stoi
     // is whitespace-insensitive and accepts any positive integer.
     // NOTE: exceptions are disabled in the NDK build (-fno-exceptions),
@@ -46,8 +61,8 @@ bool parseName(const std::string& path, double& southSigned,
         }
         return true;
     };
-    const std::string latStr = name.substr(1, name.size() - 4);
-    const std::string lonStr = name.substr(name.size() - 2);
+    const std::string latStr = name.substr(1, ewPos - 1);
+    const std::string lonStr = name.substr(ewPos + 1);
     if (!isAllDigits(latStr) || !isAllDigits(lonStr)) return false;
     const int latAbs = std::stoi(latStr);
     const int lonAbs = std::stoi(lonStr);

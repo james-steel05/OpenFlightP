@@ -15,23 +15,19 @@
 // dependency, exits non-zero on first failure pattern.
 //
 // DEVIATIONS FROM BRIEF (see task-4-report.md for full context):
-//   1. File name. The brief specifies "S28E016.hgt" (the canonical
-//      NASADEM 2-digit-lat + 3-digit-lon form). The current HgtParser
-//      parseName has an off-by-one: it reads the E/W character at
-//      name[name.size()-3], which for size=7 picks up the '0' of
-//      "016" rather than the 'E' at position 3. The parser only
-//      accepts the 2+2 form (e.g. "S28E16"). The test below uses
-//      "S28E16" so it actually exercises the parser — fixing the
-//      parser is outside this task's scope. The reported origin
-//      (south=-28, west=16) is the same in both forms.
-//   2. Test (3a) coordinates. The brief's "NW corner" query at
+//   1. Test (3a) coordinates. The brief's "NW corner" query at
 //      (lat=-27.9999, lon=16.0001) actually sits near the SOUTHERN
 //      edge of the tile (rowF ≈ 3599.6, in the no-data region).
 //      The true NW geographic corner is at (lat=-27.0, lon=16.0).
-//   3. Test (3b) tolerance. The brief writes `CHECK(e == 2.5, ...)`
+//   2. Test (3b) tolerance. The brief writes `CHECK(e == 2.5, ...)`
 //      but the bilinear value comes back as 2.5 - 2.4e-11 because
 //      (north - lat) * 3600 accumulates IEEE 754 rounding error from
 //      the 0.5/3600 fractional offset. We use fabs(e - 2.5) < 1e-9.
+//   3. The brief specifies the canonical 2-digit-lat + 3-digit-lon
+//      form "S28E016.hgt" (size 7). The fixed-up parseName now
+//      accepts that, and a new check (5) at the bottom of main()
+//      exercises it end-to-end. The original check (2) still uses
+//      "S28E16" (size 6) so both forms remain covered.
 
 #include <cmath>
 #include <cstdint>
@@ -189,6 +185,31 @@ int main() {
         CHECK(std::isnan(e), "no-data cell returns NaN");
     }
     cleanupPath(p);
+
+    // (5) Canonical NASADEM 2+3 form: "S28E016" (size 7 stem). The
+    // original Task 4 commit had to use the short "S28E16" form
+    // because parseName's old E/W-locating trick failed for size 7.
+    // parseName has now been fixed to scan for the E/W character
+    // directly, so both forms are accepted. We re-run the full
+    // end-to-end flow against a fresh file named "S28E016" to lock
+    // that behaviour in.
+    {
+        const std::string p3 = tmpPath("S28E016");
+        writeRampHgt(p3);
+        HgtTile t3;
+        CHECK(HgtParser::parseFile(p3, t3), "parseFile: S28E016 ramp (2+3 form)");
+        CHECK(t3.southLatDegSigned == -28.0, "S28E016 origin southLat = -28");
+        CHECK(t3.westLonDeg        ==  16.0, "S28E016 origin westLon = 16");
+        CHECK(t3.valid(), "S28E016 tile is valid (3601*3601 samples)");
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                const std::int16_t expected = static_cast<std::int16_t>(r * 4 + c);
+                const std::int16_t got = t3.samples[static_cast<std::size_t>(r) * kHgtGridSide + c];
+                CHECK(got == expected, "S28E016 ramp cell matches at same index");
+            }
+        }
+        cleanupPath(p3);
+    }
 
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
