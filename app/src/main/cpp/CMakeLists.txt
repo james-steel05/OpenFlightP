@@ -61,6 +61,10 @@ target_include_directories(aviation_engine PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/geometry"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite"
+        # earcut.hpp uses the upstream install layout: <mapbox/earcut.hpp>
+        # resolves here, leaving `#include "parser/AirspaceTypes.hpp"` etc.
+        # unaffected because those live directly under third_party-less paths.
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/earcut/include"
 )
 
 # System NDK Library Linkage.
