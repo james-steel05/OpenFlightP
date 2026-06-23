@@ -1,0 +1,66 @@
+# CMakeLists.txt — Aviation Navigation Engine (M1 / Step 1)
+#
+# Satisfies: project_plan_scope.md §3 (Core Architecture Topology),
+#            build_plan.md §2 (CMake Build Configuration),
+#            requirements_spec.md §2 (C++20, CMake 3.22.1+).
+#
+# Directs the Android NDK to compile the C++20 navigation engine into a
+# single shared object that the Kotlin/Java wrapper loads via JNI.
+
+cmake_minimum_required(VERSION 3.22.1)
+
+project("AviationNavigationEngine")
+
+# C++20 is mandated by requirements_spec.md §2 ("Languages & Compilers").
+# Exceptions and RTTI are disabled to keep the runtime minimal and the
+# startup path deterministic (DO-178C DAL D memory-management style).
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Source File Collections.
+# core/        — Engine execution loop and graphics context (Step 1 handshake lives here)
+# storage/     — SQLite / MBTiles pipeline (Step 2)
+# parser/      — OpenAir + obstacle CSV parsers (Step 3)
+# geometry/    — Quadtree + Web Mercator (Step 3)
+# third_party/ — SQLite3 amalgamation (used by Step 2; included now so the
+#                glob resolves once the file is dropped in without re-touching CMake).
+file(GLOB_RECURSE ENGINE_SOURCES
+        "native-lib.cpp"
+        "core/*.cpp"
+        "storage/*.cpp"
+        "parser/*.cpp"
+        "geometry/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite/sqlite3.c"
+)
+
+# Shared Native Library compile target. The library name `aviation_engine`
+# is the stable, well-known identifier referenced from
+# System.loadLibrary("aviation_engine") in the Kotlin/Java wrapper.
+add_library(aviation_engine SHARED ${ENGINE_SOURCES})
+
+# Include Path Identifiers — every sub-module reads its own header directory
+# as well as the project-wide `cpp/` and `third_party/` roots.
+target_include_directories(aviation_engine PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/core"
+        "${CMAKE_CURRENT_SOURCE_DIR}/storage"
+        "${CMAKE_CURRENT_SOURCE_DIR}/parser"
+        "${CMAKE_CURRENT_SOURCE_DIR}/geometry"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite"
+)
+
+# System NDK Library Linkage.
+#   log     — Android logging (used by JNI handshake in Step 1)
+#   android — Native activity / window glue
+#   GLESv3  — OpenGL ES 3.0 renderer target (M1+)
+find_library(log-lib log)
+find_library(android-lib android)
+find_library(gles3-lib GLESv3)
+
+target_link_libraries(aviation_engine
+        ${log-lib}
+        ${android-lib}
+        ${gles3-lib}
+)
