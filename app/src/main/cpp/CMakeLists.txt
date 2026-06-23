@@ -35,6 +35,7 @@ file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
         "storage/*.cpp"
         "parser/*.cpp"
         "geometry/*.cpp"
+        "terrain/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite/sqlite3.c"
 )
 
