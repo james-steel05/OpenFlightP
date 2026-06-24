@@ -23,6 +23,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # storage/     — SQLite / MBTiles pipeline (Step 2)
 # parser/      — OpenAir + obstacle CSV parsers (Step 3)
 # geometry/    — Quadtree + Web Mercator (Step 3)
+# geo/         — Camera + PngDecoder + TileCache + TileRenderer (Step 8)
 # third_party/ — SQLite3 amalgamation (used by Step 2; included now so the
 #                glob resolves once the file is dropped in without re-touching CMake).
 #
@@ -35,6 +36,7 @@ file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
         "storage/*.cpp"
         "parser/*.cpp"
         "geometry/*.cpp"
+        "geo/*.cpp"
         "terrain/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite/sqlite3.c"
 )
@@ -60,6 +62,8 @@ target_include_directories(aviation_engine PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/storage"
         "${CMAKE_CURRENT_SOURCE_DIR}/parser"
         "${CMAKE_CURRENT_SOURCE_DIR}/geometry"
+        "${CMAKE_CURRENT_SOURCE_DIR}/geo"
+        "${CMAKE_CURRENT_SOURCE_DIR}/terrain"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite"
         # earcut.hpp uses the upstream install layout: <mapbox/earcut.hpp>
@@ -97,6 +101,16 @@ add_subdirectory("${THIRD_PARTY_ROOT}/libpng"        libpng_build)
 add_subdirectory("${THIRD_PARTY_ROOT}/libjpeg-turbo" libjpeg_build)
 add_subdirectory("${THIRD_PARTY_ROOT}/miniz"         miniz_build)
 
+# Step 8 / Task 6 — the vendored libpng source set does not include the
+# arm/ NEON-optimised TUs (filter_neon.c, palette_neon_intrinsics.c,
+# init_neon.c). libpng's pngrtran.c / pngrutil.c reference the NEON
+# symbols unconditionally when building for an arm* target. Suppress
+# the NEON codepath at the preprocessor level so the link is satisfied
+# by the generic C filter functions. The decode path is functionally
+# identical — NEON only accelerates the post-decode palette / filter
+# transforms.
+target_compile_definitions(png_static PRIVATE PNG_ARM_NEON_OPT=0)
+
 target_link_libraries(aviation_engine
         ${log-lib}
         ${android-lib}
@@ -105,4 +119,11 @@ target_link_libraries(aviation_engine
         png_static
         jpeg_static
         miniz_static
+        # libpng references zlib symbols (deflate, inflate, crc32, adler32,
+        # deflateInit2, inflateInit2, deflateEnd, inflateEnd, deflateReset,
+        # inflateReset). On host the test harness links the system zlib
+        # explicitly; on device we link the NDK's libz.so. miniz is kept
+        # in the link list for future tile-decode paths that may use it
+        # directly (mz_* symbols are not link-time referenced here).
+        z
 )

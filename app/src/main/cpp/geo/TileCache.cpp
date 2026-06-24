@@ -16,11 +16,11 @@
 #define glBindTexture   host_glBindTexture
 #define glTexImage2D    host_glTexImage2D
 extern "C" {
-std::uint32_t host_glGenTextures(void);
-void          host_glDeleteTextures(std::uint32_t);
-void          host_glBindTexture(std::uint32_t, std::uint32_t);
-void          host_glTexImage2D(std::uint32_t, int, int, int, int, int,
-                                std::uint32_t, std::uint32_t, const void*);
+void host_glGenTextures(std::int32_t n, std::uint32_t* textures);
+void host_glDeleteTextures(std::int32_t n, const std::uint32_t* textures);
+void host_glBindTexture(std::uint32_t, std::uint32_t);
+void host_glTexImage2D(std::uint32_t, int, int, int, int, int,
+                       std::uint32_t, std::uint32_t, const void*);
 }
 #endif
 
@@ -38,7 +38,10 @@ std::uint32_t TileCache::textureHandle(const storage::TileKey& key) noexcept {
     std::uint32_t w = 0, h = 0;
     if (!loader_(key, rgba, w, h) || rgba.empty()) return 0;
     glBindTexture(0x0DE1 /*GL_TEXTURE_2D*/, 0);
-    std::uint32_t tex = glGenTextures();
+    // Real GL ES signature: glGenTextures(GLsizei n, GLuint* textures).
+    // The host stub wraps the same call with a single handle return.
+    std::uint32_t tex = 0;
+    glGenTextures(1, &tex);
     glBindTexture(0x0DE1, tex);
     glTexImage2D(0x0DE1, 0, 0x1908 /*GL_RGBA*/, static_cast<int>(w),
                  static_cast<int>(h), 0, 0x1908, 0x1401 /*GL_UNSIGNED_BYTE*/,
@@ -49,7 +52,8 @@ std::uint32_t TileCache::textureHandle(const storage::TileKey& key) noexcept {
     map_[key] = lru_.begin();
     if (lru_.size() > kMaxCachedTiles) {
         auto last = std::prev(lru_.end());
-        glDeleteTextures(last->texture);
+        const std::uint32_t doomed = last->texture;
+        glDeleteTextures(1, &doomed);
         map_.erase(last->key);
         lru_.erase(last);
     }
@@ -61,7 +65,8 @@ void TileCache::evictExcept(const std::vector<storage::TileKey>& keep) noexcept 
         bool found = false;
         for (const auto& k : keep) { if (k == it->key) { found = true; break; } }
         if (!found) {
-            glDeleteTextures(it->texture);
+            const std::uint32_t doomed = it->texture;
+            glDeleteTextures(1, &doomed);
             map_.erase(it->key);
             it = lru_.erase(it);
         } else {
@@ -71,7 +76,10 @@ void TileCache::evictExcept(const std::vector<storage::TileKey>& keep) noexcept 
 }
 
 void TileCache::clear() noexcept {
-    for (auto& e : lru_) glDeleteTextures(e.texture);
+    for (auto& e : lru_) {
+        const std::uint32_t doomed = e.texture;
+        glDeleteTextures(1, &doomed);
+    }
     lru_.clear();
     map_.clear();
 }

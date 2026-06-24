@@ -1,4 +1,4 @@
-// Engine.hpp — Aviation Navigation Engine core façade (M5 / Step 7)
+// Engine.hpp — Aviation Navigation Engine core façade (M5 / Step 7, Step 8)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
@@ -8,9 +8,17 @@
 // `initGl` / `shutdownGl` / `tick` / `drawTestTriangle` / `frameStats`
 // surface is what the JNI layer drives per-frame. Every buffer is
 // pre-allocated at init — `tick` and `drawFrame` never allocate.
+//
+// Step 8 extends the façade with the visible-tile draw path. `setCamera`
+// / `enqueueInput` / `cameraState` feed gesture state into the engine
+// from the UI thread; `openTilesDatabase` / `closeTilesDatabase` open the
+// bundled MBTiles; `drawTiles` drives the geo::TileRenderer per frame.
+// `drawTestTriangle` is preserved for the existing host tests and APK
+// smoke probe.
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -33,6 +41,12 @@ inline constexpr std::size_t kMaxSubsystems = 16;
 // before wrapping. Used by the deterministic host test (DO-178C §3.2).
 inline constexpr std::uint64_t kMaxFrames = 1ULL << 32; // ~4.3e9
 
+// Bounded input queue — Step 8 / Task 6. Producer is the JNI layer
+// (called from the UI thread); consumer is `Engine::tick` on the GL
+// thread. A `std::mutex` serialises the producer (the consumer drains
+// in a single pass under the same lock so head/tail stay consistent).
+inline constexpr std::size_t kMaxInputEvents = 32;
+
 // Frame telemetry struct (POD aggregate, no heap).
 struct FrameStats {
     std::uint64_t frames     = 0;   // total ticks since initGl
@@ -40,6 +54,27 @@ struct FrameStats {
     double        lastMs     = 0.0; // wall-clock ms of last drawFrame
     double        lastDtMs   = 0.0; // dt of last tick
     std::uint64_t allocCount = 0;   // number of heap allocs since initGl
+};
+
+// Camera snapshot exposed to the JNI layer for the status overlay.
+// Lat/lon follow the project convention used by Camera.hpp; zoom is
+// in the [kMinZoom, kMaxZoom] band; viewport is the latest resizeGl
+// dimensions.
+struct CameraState {
+    double        lat      = 0.0;
+    double        lon      = 0.0;
+    double        zoom     = 0.0;
+    std::uint32_t viewportW = 0;
+    std::uint32_t viewportH = 0;
+};
+
+// A single input gesture (touch scroll or pinch scale) — Step 8 /
+// Task 6. dx/dy are pixel deltas for Scroll, factor for Scale.
+struct InputEvent {
+    enum class Kind { Scroll, Scale };
+    Kind   kind = Kind::Scroll;
+    double dx   = 0.0; // for Scroll: pixels in X; for Scale: 1.0 (ignored)
+    double dy   = 0.0; // for Scroll: pixels in Y; for Scale: zoom factor
 };
 
 class Engine {
@@ -68,13 +103,23 @@ public:
     // Tear down EGL. Safe to call when not initialised.
     void shutdownGl() noexcept;
 
-    // Advance the deterministic tick by `dtMs`. Updates `frameStats()`.
-    // Returns false if initGl has not been called.
+    // Advance the deterministic tick by `dtMs`. Drains the input
+    // queue (applying Scroll → camera lon/lat adjustment and Scale →
+    // camera zoom, clamped to [kMinZoom, kMaxZoom]) then updates
+    // `frameStats()`. Returns false if initGl has not been called.
     bool tick(double dtMs) noexcept;
 
     // Upload a 3-vertex clip-space triangle and draw one frame.
-    // Returns true if eglSwapBuffers succeeded.
+    // Returns true if eglSwapBuffers succeeded. Preserved across the
+    // Step 8 visible-tile map work — host tests and the APK smoke
+    // probe both reference it; it coexists with `drawTiles()`.
     bool drawTestTriangle() noexcept;
+
+    // Draw the visible-tile map using the geo::TileRenderer.
+    // Returns true if the frame was issued. Requires `openTilesDatabase`
+    // to have been called first; otherwise the tile provider returns
+    // empty blobs and the cache misses every key.
+    bool drawTiles() noexcept;
 
     // Current frame telemetry. Read-only after `tick`.
     const FrameStats& frameStats() const noexcept { return stats_; }
@@ -82,13 +127,41 @@ public:
     // True iff initGl succeeded.
     bool isGlReady() const noexcept;
 
+    // -------------------------------------------------------------------
+    // Step 8 — visible-tile map surface
+    // -------------------------------------------------------------------
+
+    // Replace the camera state (lat / lon / zoom). Thread-safe via
+    // `cameraMutex_` (acquired briefly). Out-of-range zoom is clamped
+    // to [kMinZoom, kMaxZoom]; latitude is clamped to (-85, 85).
+    void setCamera(double lat, double lon, double zoom) noexcept;
+
+    // Enqueue a single input gesture. Thread-safe — the JNI layer may
+    // call this from the UI thread while `tick` runs on the GL thread.
+    // Drops the event on overflow (bounded at kMaxInputEvents).
+    void enqueueInput(InputEvent e) noexcept;
+
+    // Snapshot the camera state. Thread-safe via `cameraMutex_`.
+    CameraState cameraState() const noexcept;
+
+    // Open a local MBTiles file as the bundled tile source. Wires the
+    // engine's private `tileProvider_` against the local store only
+    // (no session cache, no network — the bundled path is offline-only).
+    // Returns false if the file cannot be opened.
+    bool openTilesDatabase(const std::string& mbtilesPath) noexcept;
+
+    // Close the bundled tile source and release all cached GL
+    // textures. Safe to call when the database was never opened.
+    void closeTilesDatabase() noexcept;
+
 private:
     std::uint8_t  subsystemSlots_[kMaxSubsystems] = {};
     std::size_t   activeSubsystems_                = 0;
     FrameStats    stats_                           = {};
 
     // PIMPL-style forward declarations keep the GL includes out of this
-    // header. The .cpp owns the actual RenderContext/Renderer/VertexBuffer.
+    // header. The .cpp owns the actual RenderContext/Renderer/VertexBuffer
+    // plus the Step 8 Camera / tile database / cache / renderer state.
     struct GlState;
     GlState*      glState_ = nullptr;
 };

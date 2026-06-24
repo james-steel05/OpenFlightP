@@ -1,8 +1,15 @@
-// Engine.cpp — Aviation Navigation Engine core façade implementation (M5)
+// Engine.cpp — Aviation Navigation Engine core façade implementation
+//              (M5 / Step 7, Step 8)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
 //            requirements_spec.md §3.2 (Requirements Traceability)
+//
+// The Step 8 visible-tile-map surface (camera, input queue, bundled
+// MBTiles, drawTiles) is gated by AVIATION_HOST_BUILD so the host test
+// harness doesn't pull in storage/ geo dependencies. The host path
+// satisfies Step 7's deterministic-tick contract identically; the new
+// Step 8 methods become no-ops on host (returning false / default).
 
 #include "core/Engine.hpp"
 
@@ -10,18 +17,93 @@
 #include "core/Renderer.hpp"
 #include "core/VertexBuffer.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <new>
 #include <string>
+
+#if !defined(AVIATION_HOST_BUILD)
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <utility>
+#include <vector>
+
+#include "geo/Camera.hpp"
+#include "geo/PngDecoder.hpp"
+#include "geo/TileCache.hpp"
+#include "geo/TileRenderer.hpp"
+
+#include "storage/OfflineStore.hpp"
+#include "storage/TileProvider.hpp"
+
+#include "geometry/WebMercator.hpp"
+#endif // !AVIATION_HOST_BUILD
 
 namespace aviation::core {
 
 // PIMPL: holds the GL-side objects so the header doesn't need EGL/GL.
+// Step 8 adds the camera, the bounded input queue + mutex, and the
+// bundled-tile database (store + provider + decoder + cache + renderer).
 struct Engine::GlState {
     RenderContext  context;
     VertexBuffer   vertices;
     Renderer       renderer;
     std::uint32_t  width  = 0;
     std::uint32_t  height = 0;
+
+#if !defined(AVIATION_HOST_BUILD)
+    // Step 8 — visible-tile map state. GlState is allocated via
+    // `new (std::nothrow)` in `initGl` and never moved, so the
+    // loader lambda below can capture `this` safely.
+    aviation::geo::Camera                cam_{};
+    aviation::geo::PngDecoder            decoder_{};
+    aviation::storage::OfflineStore      tileStore_{};
+    aviation::storage::TileProvider      tileProvider_{};
+    // TileCache is constructed lazily in `initGl` after the GL context
+    // is up. The lambda captures `&tileStore_`, `&tileProvider_`,
+    // `&decoder_` by reference through `this`.
+    aviation::geo::TileCache*            tileCache_   = nullptr;
+    aviation::geo::TileRenderer          tileRenderer_{};
+
+    // Bounded input queue (kMaxInputEvents). Producer = JNI layer
+    // (UI thread); consumer = `tick` (GL thread). A mutex serialises
+    // the producer and the consumer's drain so head/tail stay
+    // consistent without a separate atomic. The same mutex also
+    // protects the camera fields so `setCamera`, `enqueueInput`, and
+    // `cameraState` share one lock.
+    std::array<InputEvent, kMaxInputEvents> inputQueue_{};
+    std::size_t                            inputHead_ = 0; // producer write index
+    std::size_t                            inputTail_ = 0; // consumer read index
+    mutable std::mutex                     cameraMutex_{};
+#endif // !AVIATION_HOST_BUILD
 };
+
+#if !defined(AVIATION_HOST_BUILD)
+namespace {
+
+// Apply one input event to the camera. Caller holds `glState->cameraMutex_`.
+void applyEvent(aviation::geo::Camera& cam, const InputEvent& e) noexcept {
+    if (e.kind == InputEvent::Kind::Scroll) {
+        // Convert pixel deltas to lat/lon (signed degree space).
+        // MapGLSurfaceView applies the per-zoom pixel-to-degree scale
+        // on the Java side, so dx/dy arrive in degree units.
+        cam.lon -= e.dx;
+        cam.lat -= e.dy;
+        // Clamp to Web Mercator valid range.
+        if (cam.lat >  85.0) cam.lat =  85.0;
+        if (cam.lat < -85.0) cam.lat = -85.0;
+        if (cam.lon >  180.0) cam.lon -= 360.0;
+        if (cam.lon < -180.0) cam.lon += 360.0;
+    } else { // Scale
+        cam.zoom *= e.dy;
+        if (cam.zoom < aviation::geo::kMinZoom) cam.zoom = aviation::geo::kMinZoom;
+        if (cam.zoom > aviation::geo::kMaxZoom) cam.zoom = aviation::geo::kMaxZoom;
+    }
+}
+
+} // namespace
+#endif // !AVIATION_HOST_BUILD
 
 std::string Engine::handshakeString() noexcept {
     std::string out;
@@ -36,6 +118,18 @@ Engine::Engine() noexcept = default;
 
 Engine::~Engine() noexcept {
     shutdownGl();
+#if !defined(AVIATION_HOST_BUILD)
+    // Tear down the TileCache first so its GL textures are released
+    // before the EGL context goes away (TileCache::clear() runs the
+    // host_gl stubs on the host build, real GL on device).
+    if (glState_ != nullptr) {
+        if (glState_->tileCache_ != nullptr) {
+            glState_->tileCache_->clear();
+            delete glState_->tileCache_;
+            glState_->tileCache_ = nullptr;
+        }
+    }
+#endif
     delete glState_;
     glState_ = nullptr;
 }
@@ -52,10 +146,41 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     }
     glState_->width  = width;
     glState_->height = height;
+#if !defined(AVIATION_HOST_BUILD)
+    glState_->cam_.width  = width;
+    glState_->cam_.height = height;
+#endif
     if (!glState_->context.init(width, height, nativeWindow)) {
         return false;
     }
     glState_->renderer.attach(&glState_->context, &glState_->vertices);
+
+#if !defined(AVIATION_HOST_BUILD)
+    // Construct the TileCache now that we own a GlState pointer. The
+    // loader closure captures `this` (i.e. `glState_`) so it can pull
+    // bytes from the engine's private tileProvider_ and decode via the
+    // engine's stateless decoder_. GlState is heap-allocated and never
+    // moved, so the capture remains valid for the engine's lifetime.
+    if (glState_->tileCache_ == nullptr) {
+        auto loader = [s = glState_](
+                const aviation::storage::TileKey& key,
+                std::vector<std::uint8_t>& rgba,
+                std::uint32_t& w, std::uint32_t& h) -> bool {
+            const auto blob = s->tileProvider_.fetch(key);
+            if (blob.bytes.empty()) return false;
+            return s->decoder_.decode(blob.bytes.data(),
+                                      blob.bytes.size(),
+                                      rgba, w, h);
+        };
+        glState_->tileCache_ =
+            new (std::nothrow) aviation::geo::TileCache(std::move(loader));
+        if (glState_->tileCache_ == nullptr) {
+            return false;
+        }
+        glState_->tileRenderer_.attach(glState_->tileCache_);
+    }
+#endif // !AVIATION_HOST_BUILD
+
     stats_ = FrameStats{};
     return true;
 }
@@ -63,11 +188,38 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
 void Engine::shutdownGl() noexcept {
     if (glState_ == nullptr) return;
     glState_->renderer.attach(nullptr, nullptr);
+#if !defined(AVIATION_HOST_BUILD)
+    // Release GL textures before the context dies.
+    if (glState_->tileCache_ != nullptr) {
+        glState_->tileCache_->clear();
+    }
+    glState_->tileRenderer_.attach(nullptr);
+#endif
     glState_->context.shutdown();
 }
 
 bool Engine::tick(double dtMs) noexcept {
     if (!isGlReady()) return false;
+
+#if !defined(AVIATION_HOST_BUILD)
+    // Drain the input queue under the camera mutex (the queue shares
+    // the lock with the camera fields). Bound by kMaxInputEvents to
+    // keep the per-tick cost deterministic (DO-178C §3.2).
+    {
+        std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+        std::size_t drained = 0;
+        while (drained < kMaxInputEvents &&
+               glState_->inputTail_ != glState_->inputHead_) {
+            const InputEvent& ev = glState_->inputQueue_[glState_->inputTail_];
+            applyEvent(glState_->cam_, ev);
+            glState_->inputTail_ = (glState_->inputTail_ + 1) % kMaxInputEvents;
+            ++drained;
+        }
+        glState_->cam_.width  = glState_->width;
+        glState_->cam_.height = glState_->height;
+    }
+#endif
+
     stats_.frames   += 1;
     stats_.totalMs  += dtMs;
     stats_.lastDtMs  = dtMs;
@@ -94,6 +246,111 @@ bool Engine::drawTestTriangle() noexcept {
     }
     stats_.lastMs = 1.0; // wall-clock capture deferred to M5+ telemetry
     return true;
+}
+
+bool Engine::drawTiles() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (!isGlReady()) return false;
+    if (glState_->tileCache_ == nullptr) return false;
+    // Snapshot the camera under the lock so a concurrent setCamera
+    // doesn't tear the lat/lon reads, then release the lock before
+    // the GL call.
+    aviation::geo::Camera snap;
+    {
+        std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+        snap = glState_->cam_;
+    }
+    const bool ok = glState_->tileRenderer_.drawFrame(snap);
+    if (ok) {
+        stats_.lastMs = 1.0; // wall-clock capture deferred to Step 8 telemetry
+    }
+    return ok;
+#else
+    return false;
+#endif
+}
+
+// -----------------------------------------------------------------------
+// Step 8 — visible-tile map surface
+// -----------------------------------------------------------------------
+
+void Engine::setCamera(double lat, double lon, double zoom) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+    glState_->cam_.lat  = lat;
+    glState_->cam_.lon  = lon;
+    glState_->cam_.zoom = zoom;
+    // Clamp latitude to Mercator valid range; zoom to [kMinZoom, kMaxZoom].
+    if (glState_->cam_.lat >  85.0) glState_->cam_.lat =  85.0;
+    if (glState_->cam_.lat < -85.0) glState_->cam_.lat = -85.0;
+    if (glState_->cam_.zoom < aviation::geo::kMinZoom)
+        glState_->cam_.zoom = aviation::geo::kMinZoom;
+    if (glState_->cam_.zoom > aviation::geo::kMaxZoom)
+        glState_->cam_.zoom = aviation::geo::kMaxZoom;
+#else
+    (void)lat; (void)lon; (void)zoom;
+#endif
+}
+
+void Engine::enqueueInput(InputEvent e) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+    const std::size_t next =
+        (glState_->inputHead_ + 1) % kMaxInputEvents;
+    if (next == glState_->inputTail_) {
+        // Overflow — drop the event. Tick will catch up on the next
+        // call; the bounded drain keeps the producer/consumer from
+        // racing each other to the lock.
+        return;
+    }
+    glState_->inputQueue_[glState_->inputHead_] = e;
+    glState_->inputHead_ = next;
+#else
+    (void)e;
+#endif
+}
+
+CameraState Engine::cameraState() const noexcept {
+    CameraState out{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return out;
+    std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+    out.lat      = glState_->cam_.lat;
+    out.lon      = glState_->cam_.lon;
+    out.zoom     = glState_->cam_.zoom;
+    out.viewportW = glState_->cam_.width;
+    out.viewportH = glState_->cam_.height;
+#endif
+    return out;
+}
+
+bool Engine::openTilesDatabase(const std::string& mbtilesPath) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (!glState_->tileStore_.open(mbtilesPath)) return false;
+    // Bundled path is offline-only: no session cache, no network.
+    // The engine owns its own tileStore_, separate from the global
+    // g_offlineStore in native-lib.cpp which the storage/download
+    // JNI methods drive.
+    glState_->tileProvider_.attach(&glState_->tileStore_, nullptr, nullptr);
+    return true;
+#else
+    (void)mbtilesPath;
+    return false;
+#endif
+}
+
+void Engine::closeTilesDatabase() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->tileProvider_.attach(nullptr, nullptr, nullptr);
+    if (glState_->tileCache_ != nullptr) {
+        glState_->tileCache_->clear();
+    }
+    glState_->tileStore_.close();
+#endif
 }
 
 } // namespace aviation::core
