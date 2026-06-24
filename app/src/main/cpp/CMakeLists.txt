@@ -75,9 +75,14 @@ target_include_directories(aviation_engine PRIVATE
 find_library(log-lib log)
 find_library(android-lib android)
 find_library(gles3-lib GLESv3)
+# EGL is needed for the RenderContext (Step 7 / M5). The header is in the
+# NDK sysroot but the runtime libEGL.so is not auto-linked — wire it in
+# explicitly.
+find_library(egl-lib EGL)
 
 target_link_libraries(aviation_engine
         ${log-lib}
         ${android-lib}
         ${gles3-lib}
+        ${egl-lib}
 )
