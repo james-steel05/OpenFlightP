@@ -37,6 +37,10 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/Camera.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/PngDecoder.cpp"
+    # Step 8 / Task 4 — TileCache's GL path is gated by AVIATION_HOST_BUILD;
+    # link the host GL stub so the host build can resolve glGenTextures etc.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileCache.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gl_host_stub.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
@@ -205,3 +209,8 @@ target_link_libraries(png_decoder_roundtrip_test PRIVATE
     ${ZLIB_LIB}
 )
 add_test(NAME png_decoder_roundtrip_test COMMAND png_decoder_roundtrip_test)
+
+# Step 8 / Task 4 — host-side LRU eviction test for TileCache.
+add_executable(tile_cache_eviction_test tile_cache_eviction_test.cpp)
+target_link_libraries(tile_cache_eviction_test PRIVATE aviation_host)
+add_test(NAME tile_cache_eviction_test COMMAND tile_cache_eviction_test)
