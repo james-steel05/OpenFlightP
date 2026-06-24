@@ -40,6 +40,9 @@ set(HOST_SOURCES
     # Step 8 / Task 4 — TileCache's GL path is gated by AVIATION_HOST_BUILD;
     # link the host GL stub so the host build can resolve glGenTextures etc.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileCache.cpp"
+    # Step 8 / Task 5 — TileRenderer's GL path is also gated; host build
+    # exercises only the visible-tile picker.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gl_host_stub.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
@@ -214,3 +217,8 @@ add_test(NAME png_decoder_roundtrip_test COMMAND png_decoder_roundtrip_test)
 add_executable(tile_cache_eviction_test tile_cache_eviction_test.cpp)
 target_link_libraries(tile_cache_eviction_test PRIVATE aviation_host)
 add_test(NAME tile_cache_eviction_test COMMAND tile_cache_eviction_test)
+
+# Step 8 / Task 5 — visible-tile picker test for TileRenderer.
+add_executable(visible_tile_picker_test visible_tile_picker_test.cpp)
+target_link_libraries(visible_tile_picker_test PRIVATE aviation_host)
+add_test(NAME visible_tile_picker_test COMMAND visible_tile_picker_test)
