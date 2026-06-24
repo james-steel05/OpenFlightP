@@ -36,6 +36,7 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Tessellator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/Camera.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/PngDecoder.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
@@ -53,7 +54,17 @@ target_include_directories(aviation_host PUBLIC
     # app/src/test/cpp -> app/src/test -> app/src -> app -> repo root
     # -> third_party/earcut/include
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/earcut/include"
+    # Step 8 / Task 3 — vendored tile-decode headers, exposed so
+    # PngDecoder.cpp (in HOST_SOURCES) can `#include <png.h>` and
+    # `<jpeglib.h>`. The static lib targets for the same sources are
+    # built separately below (png_decoder_host_libs).
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libpng/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libjpeg-turbo/include"
 )
+# On the host build, libpng's pngstruct.h #includes <zlib.h>. The
+# default MinGW include path provides the system zlib.h; we do NOT
+# put miniz in the search path here (the engine never calls into zlib
+# directly — only libpng does, and only via png_decoder_host_libs).
 
 # Define AVIATION_HOST_BUILD so Renderer.cpp (and any other dual-build
 # translation unit in core/) compiles its host-only code path. The
@@ -128,3 +139,69 @@ target_compile_options(regional_host_sqlite PRIVATE -fno-exceptions -fno-rtti)
 add_executable(regional_downloader_test regional_downloader_test.cpp)
 target_link_libraries(regional_downloader_test PRIVATE regional_host_sqlite)
 add_test(NAME regional_downloader_test COMMAND regional_downloader_test)
+
+# Step 8 / Task 3 — host-side static libs for the vendored libpng and
+# libjpeg-turbo. The Android build compiles the same source files into
+# png_static / jpeg_static via third_party/.../CMakeLists.txt; for the
+# host build we compile them here into a single host static lib so the
+# png_decoder_roundtrip_test can link libpng's write API + libjpeg's
+# memio API. (The host build does not call add_subdirectory() on the
+# third_party subdirs because those subdirs were written for the NDK
+# toolchain.)
+#
+#   app/src/test/cpp -> app/src/test -> app/src -> app -> repo root
+#   -> third_party/libpng/src
+#   -> third_party/libjpeg-turbo/src
+file(GLOB PNG_TURBO_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libpng/src/*.c"
+)
+file(GLOB JPEG_TURBO_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libjpeg-turbo/src/*.c"
+)
+
+# Tell CMake the .c files are C source, not C++ — without this CMake
+# silently drops them from the build because the project is CXX-only.
+set_source_files_properties(${PNG_TURBO_SOURCES} ${JPEG_TURBO_SOURCES}
+    PROPERTIES LANGUAGE C)
+
+add_library(png_decoder_host_libs STATIC
+    ${PNG_TURBO_SOURCES}
+    ${JPEG_TURBO_SOURCES}
+)
+target_include_directories(png_decoder_host_libs PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libpng/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libjpeg-turbo/include"
+)
+target_compile_definitions(png_decoder_host_libs PUBLIC
+    _CRT_SECURE_NO_DEPRECATE
+)
+target_compile_options(png_decoder_host_libs PRIVATE
+    $<$<COMPILE_LANGUAGE:C>:-fno-exceptions>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>
+    -Wno-deprecated-declarations
+    -Wno-unused-but-set-variable
+    -Wno-implicit-fallthrough
+    -Wno-stringop-overflow
+    -Wno-stringop-overread
+    -Wno-array-bounds
+)
+# The jconfigint.h / jversion.h headers are in the include/ subdir
+# alongside jconfig.h, so the include path set above is sufficient.
+
+# libpng needs zlib. On the host we link against the system zlib
+# (MinGW ships libz.a); the NDK build provides zlib via miniz
+# (see third_party/miniz/CMakeLists.txt). The system zlib has the
+# exact API signature libpng expects (size_t fields in z_stream,
+# uInt-sized allocator params).
+find_library(ZLIB_LIB NAMES z libz)
+if(NOT ZLIB_LIB)
+    message(FATAL_ERROR "System zlib not found; png_decoder_roundtrip_test needs it.")
+endif()
+
+add_executable(png_decoder_roundtrip_test png_decoder_roundtrip_test.cpp)
+target_link_libraries(png_decoder_roundtrip_test PRIVATE
+    aviation_host
+    png_decoder_host_libs
+    ${ZLIB_LIB}
+)
+add_test(NAME png_decoder_roundtrip_test COMMAND png_decoder_roundtrip_test)
