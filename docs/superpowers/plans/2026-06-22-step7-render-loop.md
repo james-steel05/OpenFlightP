@@ -1307,59 +1307,6 @@ int main() {
 }
 ```
 
-## Step 7 — Completion
-
-**Completion date:** 2026-06-24
-
-**Build:** `BUILD SUCCESSFUL` on `gradle :app:clean :app:assembleDebug --rerun-tasks` (NDK r27, two ABIs)
-
-**JNI symbols per ABI:** 20 (was 15 before Step 7)
-
-- arm64-v8a: 20
-- x86_64: 20
-
-**APK contents:**
-
-- lib/arm64-v8a/libaviation_engine.so: 2638448 bytes
-- lib/x86_64/libaviation_engine.so: 2595576 bytes
-
-**Host tests:** 7/7 pass (tessellator, openair_parse, webmercator, hgt_parser, vertex_buffer, engine_tick, regional_downloader)
-
-**Engine version:** 0.5.0-M5
-
-**Hard constants introduced:**
-
-- `kMaxVerts = 16384` (vertex pool capacity)
-- `kFloatsPerVert = 2` (clip-space x/y)
-- `kVertexPoolFloats = 32768` (pre-allocated pool size)
-- `kMaxFrames = 1ULL << 32` (tick wrap boundary)
-
-**Commits:**
-
-- `a6175ba` — VertexBuffer pre-allocated pool
-- `18bcdfc` — ShaderProgram GLSL ES 3.00 sources
-- `30a5564` — RenderContext EGL wrapper + NDK r27 EGL linkage
-- `364f393` — Renderer draw composer
-- `415d68e` — Engine render-loop façade
-- `a6ed00e` — drop unused `<cstdio>` include in Engine.cpp
-- `d571f37` — host tests for VertexBuffer + Engine::tick + RenderContext host stub
-- `f49d73f` — JNI surface: nativeInitGl / nativeResizeGl / nativeDrawTestTriangle / nativeShutdownGl / nativeFrameStats
-
-**Deviations discovered:**
-
-- `vertex_buffer_test` partial-vertex assertion: brief said "rejected", actual rounds down to aligned prefix. Test corrected to assert `count == prev + 1` and verify accepted bytes match. (Approved at review.)
-- `vertex_buffer_test` overflow assertion: brief said "returns kMaxVerts", actual returns 0 when no remaining capacity. Test split into two assertions (`uploadVertices returns 0` + `vertexCount unchanged`). (Approved at review.)
-- `core/Engine.cpp` instantiates `RenderContext` by value inside the PIMPL `GlState`, requiring `RenderContext` ctor/dtor/init/shutdown symbols at link time even on host. Added a host-only stub at `app/src/test/cpp/render_context_host_stub.cpp` and added `core/Renderer.cpp` (already structured for host via `AVIATION_HOST_BUILD`) to `HOST_SOURCES`. (Approved at review.)
-- Task 5 cleanup: removed unused `<cstdio>` include from `Engine.cpp` (reviewer-flagged; fixed inline).
-
-**New JNI surface (5 new methods, total 20):**
-
-- `Java_com_openflightp_MainActivity_nativeInitGl` (M5 — EGL/GL ES init)
-- `Java_com_openflightp_MainActivity_nativeResizeGl` (M5 — viewport update)
-- `Java_com_openflightp_MainActivity_nativeDrawTestTriangle` (M5 — test triangle)
-- `Java_com_openflightp_MainActivity_nativeShutdownGl` (M5 — EGL/GL teardown)
-- `Java_com_openflightp_MainActivity_nativeFrameStats` (M5 — telemetry string)
-
 - [ ] **Step 3: Wire both tests into the host CMake**
 
 In `app/src/test/cpp/CMakeLists.txt`, replace the `HOST_SOURCES` list with:
@@ -1689,3 +1636,58 @@ git commit -m "docs: Step 7 render loop plan + completion notes"
 7. **YAGNI** — `FrameStats` only carries the fields actually populated by `tick` / `drawFrame`. Wall-clock capture (`stats_.lastMs`) is deferred to a later milestone; the field is reserved but set to a placeholder. Multi-threaded tick is deferred. `subsystemSlots_` from M1 is kept untouched because Task 7 doesn't introduce new subsystems.
 
 8. **Real GL ES test gap** — there is no headless GL ES runtime on Windows / Linux host builds, so the actual `glLinkProgram` / `eglSwapBuffers` paths cannot be exercised on the host. The NDK-side smoke probe (`nativeInitGl(640, 480, 0L)` in `MainActivity.onCreate`) returns false on the headless path but exercises the JNI signature end-to-end. A device-side integration test is the natural next step.
+
+---
+
+## Step 7 — Completion
+
+**Completion date:** 2026-06-24
+
+**Build:** `BUILD SUCCESSFUL` on `gradle :app:clean :app:assembleDebug --rerun-tasks` (NDK r27, two ABIs)
+
+**JNI symbols per ABI:** 20 (was 15 before Step 7)
+
+- arm64-v8a: 20
+- x86_64: 20
+
+**APK contents:**
+
+- lib/arm64-v8a/libaviation_engine.so: 2638448 bytes
+- lib/x86_64/libaviation_engine.so: 2595576 bytes
+
+**Host tests:** 7/7 pass (tessellator, openair_parse, webmercator, hgt_parser, vertex_buffer, engine_tick, regional_downloader)
+
+**Engine version:** 0.5.0-M5
+
+**Hard constants introduced:**
+
+- `kMaxVerts = 16384` (vertex pool capacity)
+- `kFloatsPerVert = 2` (clip-space x/y)
+- `kVertexPoolFloats = 32768` (pre-allocated pool size)
+- `kMaxFrames = 1ULL << 32` (tick wrap boundary)
+
+**Commits:**
+
+- `a6175ba` — VertexBuffer pre-allocated pool
+- `18bcdfc` — ShaderProgram GLSL ES 3.00 sources
+- `30a5564` — RenderContext EGL wrapper + NDK r27 EGL linkage
+- `364f393` — Renderer draw composer
+- `415d68e` — Engine render-loop façade
+- `a6ed00e` — drop unused `<cstdio>` include in Engine.cpp
+- `d571f37` — host tests for VertexBuffer + Engine::tick + RenderContext host stub
+- `f49d73f` — JNI surface: nativeInitGl / nativeResizeGl / nativeDrawTestTriangle / nativeShutdownGl / nativeFrameStats
+
+**Deviations discovered:**
+
+- `vertex_buffer_test` partial-vertex assertion: brief said "rejected", actual rounds down to aligned prefix. Test corrected to assert `count == prev + 1` and verify accepted bytes match. (Approved at review.)
+- `vertex_buffer_test` overflow assertion: brief said "returns kMaxVerts", actual returns 0 when no remaining capacity. Test split into two assertions (`uploadVertices returns 0` + `vertexCount unchanged`). (Approved at review.)
+- `core/Engine.cpp` instantiates `RenderContext` by value inside the PIMPL `GlState`, requiring `RenderContext` ctor/dtor/init/shutdown symbols at link time even on host. Added a host-only stub at `app/src/test/cpp/render_context_host_stub.cpp` and added `core/Renderer.cpp` (already structured for host via `AVIATION_HOST_BUILD`) to `HOST_SOURCES`. (Approved at review.)
+- Task 5 cleanup: removed unused `<cstdio>` include from `Engine.cpp` (reviewer-flagged; fixed inline).
+
+**New JNI surface (5 new methods, total 20):**
+
+- `Java_com_openflightp_MainActivity_nativeInitGl` (M5 — EGL/GL ES init)
+- `Java_com_openflightp_MainActivity_nativeResizeGl` (M5 — viewport update)
+- `Java_com_openflightp_MainActivity_nativeDrawTestTriangle` (M5 — test triangle)
+- `Java_com_openflightp_MainActivity_nativeShutdownGl` (M5 — EGL/GL teardown)
+- `Java_com_openflightp_MainActivity_nativeFrameStats` (M5 — telemetry string)
