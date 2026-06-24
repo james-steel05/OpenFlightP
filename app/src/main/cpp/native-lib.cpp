@@ -1,8 +1,8 @@
-// native-lib.cpp — JNI handshake + storage + parser surface
-//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6)
+// native-lib.cpp — JNI handshake + storage + parser + render-loop surface
+//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6, M5 / Step 7)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
-//            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6
+//            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6 + Step 7
 //            requirements_spec.md §3.2 (Requirements Traceability — file tag)
 //
 // M1 wires the JNI handshake the Kotlin/Java wrapper uses to confirm
@@ -17,11 +17,17 @@
 //
 // M4 extends the JNI surface to expose the ElevationProvider
 // (NASADEM .hgt tile cache + bilinear query).
+//
+// M5 extends the JNI surface to expose the Engine render-loop façade
+// (initGl / resize / draw / shutdown / frameStats).
 
 #include <jni.h>
+#include <GLES3/gl3.h>
+#include <android/native_window.h>
 #include <android/log.h>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -60,6 +66,10 @@ aviation::geometry::Quadtree            g_obstacleTree;
 
 // Process-wide terrain cache (M4 / Step 6).
 aviation::terrain::ElevationProvider    g_elevation;
+
+// Process-wide engine façade (M5 / Step 7). Lives for the lifetime of
+// the library; the render-loop JNI methods drive `g_engine` per frame.
+aviation::core::Engine                  g_engine;
 
 // Bridge the aviation::core C++ façade to the Java side.
 jstring makeJString(JNIEnv* env, const std::string& value) noexcept {
@@ -323,6 +333,67 @@ Java_com_openflightp_MainActivity_nativeQueryElevation(JNIEnv*, jclass,
                                                        jdouble lat, jdouble lon) {
     return g_elevation.queryElevation(static_cast<double>(lat),
                                       static_cast<double>(lon));
+}
+
+// ---------------------------------------------------------------------------
+// M5 — Engine render-loop surface (Step 7)
+// ---------------------------------------------------------------------------
+
+// Initialise the EGL/GL ES 3.00 context. `nativeWindowPtr` is the raw
+// `ANativeWindow*` pointer supplied by the Android SurfaceHolder (cast
+// to jlong at the call site). Returns JNI_TRUE on success.
+//
+// On host builds (or any non-Android context) this returns JNI_FALSE.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeInitGl(JNIEnv*, jclass,
+                                               jint width, jint height,
+                                               jlong nativeWindowPtr) {
+    ANativeWindow* win = reinterpret_cast<ANativeWindow*>(
+        static_cast<std::uintptr_t>(nativeWindowPtr));
+    return g_engine.initGl(static_cast<std::uint32_t>(width),
+                           static_cast<std::uint32_t>(height),
+                           win) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Resize the viewport. No-op if the engine has no GL.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeResizeGl(JNIEnv*, jclass,
+                                                 jint width, jint height) {
+    if (!g_engine.isGlReady()) return;
+    // EGL surface is already the right size when ANativeWindow is
+    // updated by the SurfaceHolder; the viewport is what matters.
+    glViewport(0, 0, static_cast<GLsizei>(width),
+               static_cast<GLsizei>(height));
+}
+
+// Draw one test triangle and return JNI_TRUE on success.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeDrawTestTriangle(JNIEnv*, jclass) {
+    return g_engine.drawTestTriangle() ? JNI_TRUE : JNI_FALSE;
+}
+
+// Tear down the EGL/GL ES context.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeShutdownGl(JNIEnv*, jclass) {
+    g_engine.shutdownGl();
+}
+
+// Return a stable string summary of the FrameStats. Format:
+//   "frames=N totalMs=T lastMs=L lastDtMs=D allocCount=A"
+// Returns "engine-not-ready" if initGl hasn't been called.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeFrameStats(JNIEnv* env, jclass) {
+    if (!g_engine.isGlReady()) {
+        return env->NewStringUTF("engine-not-ready");
+    }
+    const auto& s = g_engine.frameStats();
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "frames=%llu totalMs=%.3f lastMs=%.3f lastDtMs=%.3f allocCount=%llu",
+                  static_cast<unsigned long long>(s.frames),
+                  s.totalMs, s.lastMs, s.lastDtMs,
+                  static_cast<unsigned long long>(s.allocCount));
+    return env->NewStringUTF(buf);
 }
 
 } // extern "C"

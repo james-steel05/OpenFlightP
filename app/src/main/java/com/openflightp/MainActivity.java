@@ -75,6 +75,14 @@ public class MainActivity extends AppCompatActivity {
         // is NaN; the call exercises the JNI path end-to-end.
         double e = nativeQueryElevation(-26.1392, 28.2460);
         tv.append("  e=" + (Double.isNaN(e) ? "NaN" : String.valueOf(e)));
+
+        // M5 / Step 7 smoke probe — try to init GL on the headless path
+        // (no SurfaceHolder attached). Expected: nativeInitGl returns false,
+        // nativeFrameStats returns "engine-not-ready". The NDK side exercises
+        // the real EGL/GL path on a device.
+        boolean glReady = nativeInitGl(640, 480, 0L);
+        tv.append("  gl=" + (glReady ? "READY" : "off"));
+        tv.append("  fs=" + nativeFrameStats());
     }
 
     /**
@@ -142,4 +150,30 @@ public class MainActivity extends AppCompatActivity {
      * outside every loaded tile. Lat is South-positive.
      */
     public static native double nativeQueryElevation(double lat, double lon);
+
+    /**
+     * M5 / Step 7: initialise the EGL/GL ES 3.00 context with the supplied
+     * {@code ANativeWindow*} (passed as a raw long). Returns true on
+     * success. The Java side must wrap the SurfaceHolder's surface in a
+     * native window pointer; for the headless smoke path, this method
+     * returns false and the engine stays quiescent.
+     */
+    public static native boolean nativeInitGl(int width, int height,
+                                              long nativeWindowPtr);
+
+    /** M5 / Step 7: resize the GL viewport. No-op if init failed. */
+    public static native void nativeResizeGl(int width, int height);
+
+    /** M5 / Step 7: draw one test triangle and swap buffers. */
+    public static native boolean nativeDrawTestTriangle();
+
+    /** M5 / Step 7: tear down the EGL/GL ES context. */
+    public static native void nativeShutdownGl();
+
+    /**
+     * M5 / Step 7: telemetry string of the form
+     *   "frames=N totalMs=T lastMs=L lastDtMs=D allocCount=A"
+     * or "engine-not-ready" if init failed.
+     */
+    public static native String nativeFrameStats();
 }
