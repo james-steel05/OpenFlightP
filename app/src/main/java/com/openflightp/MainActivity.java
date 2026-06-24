@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Surface;
 import android.widget.TextView;
 
 import com.openflightp.databinding.ActivityMainBinding;
@@ -226,17 +227,17 @@ public class MainActivity extends AppCompatActivity {
     public static native double nativeQueryElevation(double lat, double lon);
 
     /**
-     * M5 / Step 7: initialise the EGL/GL ES 3.00 context with the supplied
-     * {@code ANativeWindow*} (cast as a raw long). Returns true on
-     * success. Called from MapRenderer.onSurfaceCreated.
+     * Step 8: initialise the EGL/GL ES 3.00 context with the supplied
+     * Java {@code android.view.Surface}. The C++ side calls
+     * {@code ANativeWindow_fromSurface} to extract the {@code ANativeWindow*}.
+     * Returns true on success. Called from MapRenderer.onSurfaceCreated.
      *
-     * <p>Step 8 Task 8 rewrites this JNI symbol to accept a Java
-     * {@code Surface} directly (the C++ side calls
-     * {@code ANativeWindow_fromSurface} to get the ANativeWindow*).
-     * Until then the renderer passes {@code 0L} so the engine stays
-     * quiescent and the JNI signature matches the existing symbol.
+     * <p>Step 7 used the signature {@code (int, int, long)} with a
+     * raw pointer cast; Step 8 / Task 8 switched to {@code (int, int, Surface)}
+     * so the renderer passes the actual Surface jobject acquired from
+     * {@code MapGLSurfaceView.getHolder().getSurface()}.
      */
-    public static native boolean nativeInitGl(int width, int height, long nativeWindowPtr);
+    public static native boolean nativeInitGl(int width, int height, Surface surface);
 
     /** M5 / Step 7: resize the GL viewport. No-op if init failed. */
     public static native void nativeResizeGl(int width, int height);

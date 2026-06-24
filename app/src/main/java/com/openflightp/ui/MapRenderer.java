@@ -49,15 +49,17 @@ public class MapRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceCreated(GL10 unused, EGLConfig config) {
-        // The current Step 7 JNI symbol for nativeInitGl takes a raw
-        // long, so we pass 0L and the engine stays quiescent. Step 8
-        // Task 8 rewrites the JNI signature to accept a Surface
-        // jobject directly, at which point this call will pass the
-        // surface to ANativeWindow_fromSurface and actually attach
-        // the ANativeWindow*. Width/height may be 0 at this point;
-        // the engine tolerates that and the viewport is re-applied
-        // on onSurfaceChanged.
-        com.openflightp.MainActivity.nativeInitGl(0, 0, 0L);
+        // Step 8 / Task 8 — nativeInitGl now accepts a Java Surface
+        // jobject; the C++ side resolves it to an ANativeWindow* via
+        // ANativeWindow_fromSurface. The Surface is owned by the
+        // MapGLSurfaceView's SurfaceHolder; we just hand the existing
+        // reference to the native side. Width/height may be 0 on the
+        // first call — the engine tolerates that and the viewport is
+        // re-applied in onSurfaceChanged below.
+        final android.view.Surface surface =
+                (view != null && view.getHolder() != null)
+                    ? view.getHolder().getSurface() : null;
+        com.openflightp.MainActivity.nativeInitGl(0, 0, surface);
     }
 
     @Override

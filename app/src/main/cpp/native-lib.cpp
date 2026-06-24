@@ -1,8 +1,9 @@
 // native-lib.cpp — JNI handshake + storage + parser + render-loop surface
-//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6, M5 / Step 7)
+//                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6,
+//                   M5 / Step 7, Step 8)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
-//            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6 + Step 7
+//            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6 + Step 7 + Step 8
 //            requirements_spec.md §3.2 (Requirements Traceability — file tag)
 //
 // M1 wires the JNI handshake the Kotlin/Java wrapper uses to confirm
@@ -20,10 +21,22 @@
 //
 // M5 extends the JNI surface to expose the Engine render-loop façade
 // (initGl / resize / draw / shutdown / frameStats).
+//
+// Step 8 completes the visible-tile-map surface: nativeInitGl now
+// accepts a Java Surface jobject (extracted via ANativeWindow_fromSurface);
+// nativeTick + nativeDrawTiles drive the engine per frame;
+// nativeSetCamera / nativeEnqueueScroll / nativeEnqueueScale feed
+// gesture state into the engine from the UI thread; nativeCameraState
+// returns the live camera snapshot for the status overlay;
+// nativeOpenTilesDatabase / nativeCloseTilesDatabase open and close
+// the bundled MBTiles. nativeDrawTestTriangle (Step 7) was removed in
+// Step 8 — the Engine::drawTestTriangle() method is preserved for
+// host tests, but the JNI wrapper has no Java caller.
 
 #include <jni.h>
 #include <GLES3/gl3.h>
 #include <android/native_window.h>
+#include <android/native_window_jni.h>
 #include <android/log.h>
 #include <cmath>
 #include <cstdint>
@@ -70,6 +83,15 @@ aviation::terrain::ElevationProvider    g_elevation;
 // Process-wide engine façade (M5 / Step 7). Lives for the lifetime of
 // the library; the render-loop JNI methods drive `g_engine` per frame.
 aviation::core::Engine                  g_engine;
+
+// Step 8 — last camera zoom written by nativeSetCamera, cached at the
+// JNI boundary so nativeEnqueueScroll can convert screen-pixel deltas
+// into lat/lon deltas via 360 / (256 * 2^zoom). The pixel-to-degree
+// math happens on the UI thread inside the JNI method so the engine
+// stays unit-clean (lat/lon only). Initialised to 11.0 (FAGC default)
+// so a scroll arriving before any nativeSetCamera still produces a
+// sensible degree delta at the project default zoom.
+double g_currentZoom = 11.0;
 
 // Bridge the aviation::core C++ façade to the Java side.
 jstring makeJString(JNIEnv* env, const std::string& value) noexcept {
@@ -336,23 +358,34 @@ Java_com_openflightp_MainActivity_nativeQueryElevation(JNIEnv*, jclass,
 }
 
 // ---------------------------------------------------------------------------
-// M5 — Engine render-loop surface (Step 7)
+// M5 / Step 7 — Engine render-loop surface
 // ---------------------------------------------------------------------------
 
-// Initialise the EGL/GL ES 3.00 context. `nativeWindowPtr` is the raw
-// `ANativeWindow*` pointer supplied by the Android SurfaceHolder (cast
-// to jlong at the call site). Returns JNI_TRUE on success.
+// Initialise the EGL/GL ES 3.00 context. `surface` is a Java
+// `android.view.Surface` jobject acquired from the GLSurfaceView's
+// `SurfaceHolder`. The C++ side extracts the underlying
+// `ANativeWindow*` via `ANativeWindow_fromSurface` and passes it to
+// `RenderContext::init`. Returns JNI_TRUE on success.
+//
+// Step 8 switched the signature from `(int, int, long)` (raw pointer
+// cast) to `(int, int, Surface)` (jobject). The Surface object is
+// resolved on the GL thread inside `onSurfaceCreated`; the returned
+// `ANativeWindow*` is owned by the JVM — `RenderContext::init` does
+// not take ownership, and the engine does not call
+// `ANativeWindow_release`.
 //
 // On host builds (or any non-Android context) this returns JNI_FALSE.
 JNIEXPORT jboolean JNICALL
-Java_com_openflightp_MainActivity_nativeInitGl(JNIEnv*, jclass,
+Java_com_openflightp_MainActivity_nativeInitGl(JNIEnv* env, jclass,
                                                jint width, jint height,
-                                               jlong nativeWindowPtr) {
-    ANativeWindow* win = reinterpret_cast<ANativeWindow*>(
-        static_cast<std::uintptr_t>(nativeWindowPtr));
+                                               jobject surface) {
+    ANativeWindow* win = nullptr;
+    if (surface != nullptr) {
+        win = ANativeWindow_fromSurface(env, surface);
+    }
     return g_engine.initGl(static_cast<std::uint32_t>(width),
-                           static_cast<std::uint32_t>(height),
-                           win) ? JNI_TRUE : JNI_FALSE;
+                            static_cast<std::uint32_t>(height),
+                            win) ? JNI_TRUE : JNI_FALSE;
 }
 
 // Resize the viewport. No-op if the engine has no GL.
@@ -364,12 +397,6 @@ Java_com_openflightp_MainActivity_nativeResizeGl(JNIEnv*, jclass,
     // updated by the SurfaceHolder; the viewport is what matters.
     glViewport(0, 0, static_cast<GLsizei>(width),
                static_cast<GLsizei>(height));
-}
-
-// Draw one test triangle and return JNI_TRUE on success.
-JNIEXPORT jboolean JNICALL
-Java_com_openflightp_MainActivity_nativeDrawTestTriangle(JNIEnv*, jclass) {
-    return g_engine.drawTestTriangle() ? JNI_TRUE : JNI_FALSE;
 }
 
 // Tear down the EGL/GL ES context.
@@ -394,6 +421,127 @@ Java_com_openflightp_MainActivity_nativeFrameStats(JNIEnv* env, jclass) {
                   s.totalMs, s.lastMs, s.lastDtMs,
                   static_cast<unsigned long long>(s.allocCount));
     return env->NewStringUTF(buf);
+}
+
+// ---------------------------------------------------------------------------
+// Step 8 — visible-tile-map surface
+// ---------------------------------------------------------------------------
+
+// Drive one engine frame: drain the bounded input queue, apply
+// pending scroll/scale events to the camera, advance the frame
+// counter, update `lastDtMs`. Called once per `onDrawFrame` from
+// the GL thread.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeTick(JNIEnv*, jclass, jdouble dtMs) {
+    g_engine.tick(static_cast<double>(dtMs));
+}
+
+// Issue the visible-tile draw call. Returns JNI_TRUE on success.
+// Requires `nativeOpenTilesDatabase` to have been called first;
+// otherwise the tile provider returns empty blobs and the frame
+// draws nothing.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeDrawTiles(JNIEnv*, jclass) {
+    return g_engine.drawTiles() ? JNI_TRUE : JNI_FALSE;
+}
+
+// Replace the engine's camera state. `lat` is South-positive
+// (project convention). `zoom` is clamped to [kMinZoom, kMaxZoom]
+// by the engine. Caches the zoom in `g_currentZoom` so the UI
+// thread's `nativeEnqueueScroll` can compute the pixel-to-degree
+// ratio without crossing the GL thread.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetCamera(JNIEnv*, jclass,
+                                                  jdouble lat, jdouble lon,
+                                                  jdouble zoom) {
+    g_currentZoom = static_cast<double>(zoom);
+    g_engine.setCamera(static_cast<double>(lat),
+                       static_cast<double>(lon),
+                       static_cast<double>(zoom));
+}
+
+// Append a 2D pan input event (in screen pixels). The pixel-to-degree
+// conversion happens here on the UI thread using the cached
+// `g_currentZoom` so the engine stays unit-clean (lat/lon only).
+// At zoom z the world is `256 * 2^z` pixels wide, so
+// `degrees_per_pixel = 360 / (256 * 2^z)`. Latitude and longitude
+// are approximated with the same factor — accurate enough at the
+// project's [5, 15] zoom band (the cos(lat) longitude correction is
+// negligible at typical mid-latitude values).
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeEnqueueScroll(JNIEnv*, jclass,
+                                                      jdouble dx, jdouble dy) {
+    // Clamp zoom to the engine's valid band so a stray value (or
+    // the uninitialised default) doesn't blow the conversion factor.
+    double z = g_currentZoom;
+    if (z < 5.0) z = 5.0;
+    if (z > 15.0) z = 15.0;
+    const int zi = static_cast<int>(z);
+    // 2^zi via shift, clamped to [32, 2^15] (the spec range).
+    const std::uint32_t worldPx = static_cast<std::uint32_t>(256)
+                                  << (zi & 31);
+    const double dLon = static_cast<double>(dx) * 360.0
+                        / static_cast<double>(worldPx);
+    const double dLat = static_cast<double>(dy) * 360.0
+                        / static_cast<double>(worldPx);
+    aviation::core::InputEvent ev;
+    ev.kind = aviation::core::InputEvent::Kind::Scroll;
+    ev.dx   = dLon;
+    ev.dy   = dLat;
+    g_engine.enqueueInput(ev);
+}
+
+// Append a pinch-zoom input event. The factor is forwarded to the
+// engine as-is; `applyEvent` multiplies the camera zoom by the
+// factor and clamps to [kMinZoom, kMaxZoom].
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeEnqueueScale(JNIEnv*, jclass,
+                                                     jdouble factor) {
+    aviation::core::InputEvent ev;
+    ev.kind = aviation::core::InputEvent::Kind::Scale;
+    ev.dx   = 0.0; // ignored for Scale
+    ev.dy   = static_cast<double>(factor);
+    g_engine.enqueueInput(ev);
+}
+
+// Telemetry string for the status overlay. Format:
+//   "lat=... lon=... zoom=... vw=... vh=..."
+// Returns "engine-not-ready" if the engine has not been initialised.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeCameraState(JNIEnv* env, jclass) {
+    if (!g_engine.isGlReady()) {
+        return env->NewStringUTF("engine-not-ready");
+    }
+    const auto s = g_engine.cameraState();
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "lat=%.4f lon=%.4f zoom=%.2f vw=%u vh=%u",
+                  s.lat, s.lon, s.zoom,
+                  static_cast<unsigned>(s.viewportW),
+                  static_cast<unsigned>(s.viewportH));
+    return env->NewStringUTF(buf);
+}
+
+// Open the bundled MBTiles file as the engine's tile source. Returns
+// JNI_TRUE on success (the file exists and is a valid mbtiles
+// container). Called from onResume.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenTilesDatabase(JNIEnv* env, jclass,
+                                                          jstring path) {
+    if (path == nullptr) return JNI_FALSE;
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cpath == nullptr) return JNI_FALSE;
+    const std::string p(cpath);
+    env->ReleaseStringUTFChars(path, cpath);
+    return g_engine.openTilesDatabase(p) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Close the bundled MBTiles database and release cached GL textures.
+// Safe to call when the database was never opened. Called from
+// onPause.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeCloseTilesDatabase(JNIEnv*, jclass) {
+    g_engine.closeTilesDatabase();
 }
 
 } // extern "C"
