@@ -66,6 +66,13 @@ target_include_directories(aviation_engine PRIVATE
         # resolves here, leaving `#include "parser/AirspaceTypes.hpp"` etc.
         # unaffected because those live directly under third_party-less paths.
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/earcut/include"
+        # Step 8 / Task 1 — vendored tile-decode headers (libpng, libjpeg-turbo,
+        # miniz). The static lib targets themselves are added below; only the
+        # include directories are listed here so engine code can resolve
+        # `<png.h>`, `<jpeglib.h>`, and `"miniz.h"`.
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libpng/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libjpeg-turbo/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/miniz"
 )
 
 # System NDK Library Linkage.
@@ -80,9 +87,22 @@ find_library(gles3-lib GLESv3)
 # explicitly.
 find_library(egl-lib EGL)
 
+# Third-party tile decode dependencies (Step 8 / Task 1).
+# Each subdir defines its own static lib target; the targets are linked
+# into aviation_engine below. Task 1 ships stub TUs for libpng /
+# libjpeg-turbo; Task 3 replaces them with the real source sets. miniz
+# is the real stb-style amalgamation (header + single C file).
+set(THIRD_PARTY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party")
+add_subdirectory("${THIRD_PARTY_ROOT}/libpng"        libpng_build)
+add_subdirectory("${THIRD_PARTY_ROOT}/libjpeg-turbo" libjpeg_build)
+add_subdirectory("${THIRD_PARTY_ROOT}/miniz"         miniz_build)
+
 target_link_libraries(aviation_engine
         ${log-lib}
         ${android-lib}
         ${gles3-lib}
         ${egl-lib}
+        png_static
+        jpeg_static
+        miniz_static
 )
