@@ -275,14 +275,14 @@ public class MainActivity extends AppCompatActivity {
      * native side converts to lat/lon via the camera's pixel-to-degree
      * ratio. Called from MapGLSurfaceView's GestureDetector.
      */
-    public static native void nativeEnqueueScroll(float distanceX, float distanceY);
+    public static native void nativeEnqueueScroll(double dx, double dy);
 
     /**
      * Step 8: append a pinch-zoom input event. The native side clamps
      * the resulting zoom to {@code [kMinZoom, kMaxZoom]}. Called from
      * MapGLSurfaceView's ScaleGestureDetector.
      */
-    public static native void nativeEnqueueScale(float factor);
+    public static native void nativeEnqueueScale(double factor);
 
     /**
      * Step 8: drive one engine frame (animation, input draining,

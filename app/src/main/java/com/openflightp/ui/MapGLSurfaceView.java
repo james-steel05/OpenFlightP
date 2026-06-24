@@ -64,7 +64,7 @@ public class MapGLSurfaceView extends GLSurfaceView {
                                     float distanceX, float distanceY) {
                 // Forward pixel-space deltas. The native side converts to
                 // lat/lon via the camera's pixel-to-degree ratio.
-                com.openflightp.MainActivity.nativeEnqueueScroll(distanceX, distanceY);
+                com.openflightp.MainActivity.nativeEnqueueScroll((double) distanceX, (double) distanceY);
                 return true;
             }
         });
@@ -73,7 +73,7 @@ public class MapGLSurfaceView extends GLSurfaceView {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
                 final float factor = detector.getScaleFactor();
-                com.openflightp.MainActivity.nativeEnqueueScale(factor);
+                com.openflightp.MainActivity.nativeEnqueueScale((double) factor);
                 return true;
             }
         });
