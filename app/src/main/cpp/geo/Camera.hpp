@@ -1,0 +1,56 @@
+// Camera.hpp — projection math + visible-tile picker (Step 8)
+//
+// Satisfies: requirements_spec.md §3.2 (Bounded Execution Loops)
+//
+// A pure-math camera for the slippy-map tile pipeline. Owns the four
+// fields the rest of the engine treats as the camera state (lat, lon,
+// zoom, viewport size) and exposes three projections:
+//   - worldCoords: (lat, lon) -> normalized [0,1] tile-grid (x, y)
+//   - latLon:      inverse of worldCoords (for picking / hit-testing)
+//   - visibleTiles: integer (z, x, y) keys covering the viewport
+//
+// The Y-axis inversion between slippy-map (top-down, y=0 at the north)
+// and MBTiles tile_row (bottom-up) is applied inside `visibleTiles`
+// so callers never see it.
+//
+// Project coordinate convention: South-positive latitude, East-positive
+// longitude. The default values place the camera on FAGC.
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#include "storage/TileTypes.hpp"
+
+namespace aviation::geo {
+
+struct Camera {
+    double         lat   = -26.1392;   // FAGC, South-positive
+    double         lon   =  28.2460;
+    double         zoom  = 11.0;
+    std::uint32_t  width = 0;
+    std::uint32_t height = 0;
+
+    // World-space (x, y) in [0, 1] tile-grid coords at integer zoom
+    // floor(zoom). Bounded: zoom in [kMinZoom, kMaxZoom]; lat clamped
+    // to (-85, 85).
+    void worldCoords(double lat, double lon,
+                     double& outX, double& outY) const noexcept;
+
+    // Inverse of worldCoords — for picking.
+    void latLon(double worldX, double worldY,
+                double& lat, double& lon) const noexcept;
+
+    // Visible tile set, bounded to 16 entries (4x4 at zoom <= 13,
+    // 8x4 at zoom 14-15). `out` is filled; `n` is the count actually
+    // populated (1..16). The Y-axis flip for MBTiles is applied here.
+    void visibleTiles(std::array<storage::TileKey, 16>& out,
+                      std::size_t& n) const noexcept;
+};
+
+inline constexpr double kMinZoom = 5.0;
+inline constexpr double kMaxZoom = 15.0;
+
+} // namespace aviation::geo

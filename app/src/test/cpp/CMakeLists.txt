@@ -35,6 +35,7 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/render_context_host_stub.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Tessellator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/Camera.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
@@ -47,6 +48,7 @@ target_include_directories(aviation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain"
     # app/src/test/cpp -> app/src/test -> app/src -> app -> repo root
     # -> third_party/earcut/include
@@ -87,6 +89,10 @@ add_test(NAME vertex_buffer_test COMMAND vertex_buffer_test)
 add_executable(engine_tick_test engine_tick_test.cpp)
 target_link_libraries(engine_tick_test PRIVATE aviation_host)
 add_test(NAME engine_tick_test COMMAND engine_tick_test)
+
+add_executable(camera_projection_test camera_projection_test.cpp)
+target_link_libraries(camera_projection_test PRIVATE aviation_host)
+add_test(NAME camera_projection_test COMMAND camera_projection_test)
 
 # regional_downloader_test needs sqlite3 (for sqlite3_exec / sqlite3_free
 # used inline to set up the schema) and SqliteDb.cpp (for the SqliteDb
