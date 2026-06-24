@@ -23,6 +23,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Source list — intentionally excludes native-lib.cpp, sqlite3.c, and
 # all storage/ files (those are exercised by the Android build).
 set(HOST_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core/VertexBuffer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core/Engine.cpp"
+    # Renderer.cpp is already structured for dual build via the
+    # AVIATION_HOST_BUILD guard (Step 5 anticipates a host path that
+    # includes it without <GLES3/gl3.h>).
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core/Renderer.cpp"
+    # RenderContext.cpp pulls in <EGL/egl.h> and is NDK-only; provide
+    # a minimal no-op stub so Engine.cpp's GlState (which holds a
+    # RenderContext by value) still links on the host.
+    "${CMAKE_CURRENT_SOURCE_DIR}/render_context_host_stub.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Tessellator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
@@ -34,6 +44,7 @@ add_library(aviation_host STATIC ${HOST_SOURCES})
 
 target_include_directories(aviation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain"
@@ -41,6 +52,12 @@ target_include_directories(aviation_host PUBLIC
     # -> third_party/earcut/include
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/earcut/include"
 )
+
+# Define AVIATION_HOST_BUILD so Renderer.cpp (and any other dual-build
+# translation unit in core/) compiles its host-only code path. The
+# NDK build does NOT define this; host build does. ShaderProgram.cpp
+# and RenderContext.cpp are NOT in HOST_SOURCES and remain NDK-only.
+target_compile_definitions(aviation_host PUBLIC AVIATION_HOST_BUILD=1)
 
 # Match the Android build's exception / RTTI policy.
 target_compile_options(aviation_host PRIVATE -fno-exceptions -fno-rtti)
@@ -62,6 +79,14 @@ add_test(NAME webmercator_test COMMAND webmercator_test)
 add_executable(hgt_parser_test hgt_parser_test.cpp)
 target_link_libraries(hgt_parser_test PRIVATE aviation_host)
 add_test(NAME hgt_parser_test COMMAND hgt_parser_test)
+
+add_executable(vertex_buffer_test vertex_buffer_test.cpp)
+target_link_libraries(vertex_buffer_test PRIVATE aviation_host)
+add_test(NAME vertex_buffer_test COMMAND vertex_buffer_test)
+
+add_executable(engine_tick_test engine_tick_test.cpp)
+target_link_libraries(engine_tick_test PRIVATE aviation_host)
+add_test(NAME engine_tick_test COMMAND engine_tick_test)
 
 # regional_downloader_test needs sqlite3 (for sqlite3_exec / sqlite3_free
 # used inline to set up the schema) and SqliteDb.cpp (for the SqliteDb
