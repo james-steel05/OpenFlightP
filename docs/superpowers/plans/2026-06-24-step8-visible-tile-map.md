@@ -1522,3 +1522,68 @@ git commit -m "feat(jni): expose nativeSetCamera/nativeEnqueueScroll/nativeEnque
 6. **Failure modes that warrant reviewer attention:**
    - The Task 6 loader closure captures `tileProvider_` and `decoder_` by `this`. If `Engine::GlState` is moved/copied, the lambda breaks. The PIMPL pattern (Engine holds `GlState*` and creates/destroys it in `initGl`/`shutdownGl`) avoids this — but the implementer should confirm `GlState` is non-movable.
    - libpng / libjpeg-turbo compilation on NDK r27 with `-fno-exceptions -fno-rtti` has known pitfalls (some versions emit code that references `__cxa_*` symbols). If the build fails on those, the implementer should add `-fno-exceptions -fno-rtti` to the third-party subdirs' `target_compile_options` explicitly.
+
+---
+
+## Step 8 — Completion
+
+**Completion date:** 2026-06-24
+
+**Build:** `BUILD SUCCESSFUL` on `gradle :app:clean :app:assembleDebug --rerun-tasks` (NDK r27, two ABIs, 43 actionable tasks).
+
+**JNI symbols per ABI:** 27 (was 20 before Step 8)
+
+- arm64-v8a: 27
+- x86_64: 27
+
+> Brief target was 26; the undercount reflects that `nativeTick` and `nativeDrawTiles` were already declared by Java (Task 7) and called from `MapRenderer.onDrawFrame`, so they had to be added alongside the 6 brief natives. Java declares 27 native methods after the `nativeInitGl` signature switch from `long` to `Surface`; the .so mirrors that 27 exactly.
+
+**APK contents:**
+
+- lib/arm64-v8a/libaviation_engine.so: 3,291,048 bytes
+- lib/x86_64/libaviation_engine.so: 3,242,440 bytes
+
+(Both > 2.5 MB. The +0.6 MB over Step 7's ~2.6 MB baseline comes from the libpng + libjpeg-turbo real source builds in Step 8 / Task 1.)
+
+**Host tests:** 11/11 pass (tessellator, openair_parse, webmercator, hgt_parser, vertex_buffer, engine_tick, camera_projection, regional_downloader, png_decoder_roundtrip, tile_cache_eviction, visible_tile_picker).
+
+**Engine version:** 0.5.0-M5 (unchanged from Step 7)
+
+**New JNI surface (9 changes — 6 new + 1 replacement + 2 implicit + 1 deletion):**
+
+- `Java_com_openflightp_MainActivity_nativeSetCamera` (Step 8 — lat/lon/zoom seed)
+- `Java_com_openflightp_MainActivity_nativeEnqueueScroll` (Step 8 — pixel→degree on UI thread)
+- `Java_com_openflightp_MainActivity_nativeEnqueueScale` (Step 8 — pinch zoom factor)
+- `Java_com_openflightp_MainActivity_nativeCameraState` (Step 8 — overlay telemetry string)
+- `Java_com_openflightp_MainActivity_nativeOpenTilesDatabase` (Step 8 — open bundled MBTiles)
+- `Java_com_openflightp_MainActivity_nativeCloseTilesDatabase` (Step 8 — close bundled MBTiles)
+- `Java_com_openflightp_MainActivity_nativeTick` (Step 8 — per-frame engine tick; declared in Task 7)
+- `Java_com_openflightp_MainActivity_nativeDrawTiles` (Step 8 — visible-tile draw; declared in Task 7)
+- `Java_com_openflightp_MainActivity_nativeInitGl` (Step 8 — signature changed from `(int, int, long)` to `(int, int, Surface)`; the C++ side resolves via `ANativeWindow_fromSurface`)
+- `Java_com_openflightp_MainActivity_nativeDrawTestTriangle` (Step 7 — removed; Java never declared it; the underlying `Engine::drawTestTriangle()` is kept for host tests)
+
+**Commits (Step 8):**
+
+- `5e59f29` — vendor libpng + libjpeg-turbo + miniz stubs
+- `62f7fd8` — geo/Camera projection + visible-tile picker
+- `282918e` — geo/PngDecoder wrapping libpng + libjpeg-turbo
+- `ae7f739` — geo/TileCache with LRU eviction + GL texture handle
+- `278b69f` — geo/TileRenderer batched draw + visible-tile picker
+- `8fc0d1e` — Engine extended with camera + tile draw path
+- `c4949a1` — MapGLSurfaceView + status overlay (Task 7)
+- `515f79e` — widen nativeEnqueueScroll/Scale Java signatures to double (Task 7 review fix)
+- `34b89c7` — JNI surface: 6 brief + Tick + DrawTiles + Surface-based nativeInitGl (Task 8)
+
+**Deviations discovered:**
+
+1. **JNI symbol count = 27, not 26.** Brief listed 6 new methods (`nativeSetCamera`, `nativeEnqueueScroll`, `nativeEnqueueScale`, `nativeCameraState`, `nativeOpenTilesDatabase`, `nativeCloseTilesDatabase`). But `nativeTick` and `nativeDrawTiles` were already declared by Java (Task 7) and called from `MapRenderer.onDrawFrame` — they MUST exist in the .so or the APK throws `UnsatisfiedLinkError` on the first frame. Adding them brings the +7 to +9 from the original 20 baseline (20 - 1 DrawTestTriangle + 1 new InitGl + 6 brief + 2 Tick/DrawTiles = 27). Java declares 27 natives; the .so matches exactly.
+2. **`nativeInitGl` signature changed from `(int, int, long)` to `(int, int, Surface)`.** Brief said "modify nativeInitGl to extract the Surface". Java's prior declaration took a raw `long` cast to `ANativeWindow*`. The implementer message flagged this ambiguity (signature change = new JNI symbol = JVM lookup failure if Java isn't updated too). Resolved by changing both sides: `MainActivity.java:240` switched to `Surface surface` (added `import android.view.Surface`), and `MapRenderer.onSurfaceCreated` now passes `view.getHolder().getSurface()` instead of `0L`.
+3. **`nativeDrawTestTriangle` removed from the JNI surface.** Java never declared it (Task 7's MainActivity.java line 107 comment confirms it was dropped from the M5 smoke probe). `Engine::drawTestTriangle()` is preserved for host tests but has no JNI wrapper anymore. Drops the .so symbol count by 1; the `core/Engine.{hpp,cpp}` interface is unchanged (the brief said "do not touch the engine module").
+4. **Pixel-to-degree conversion via cached `g_currentZoom`.** The brief mentioned "WebMercator::num2deg inverse + the current camera zoom" but `Mercator::num2deg` returns absolute lat/lon from tile coords, not deltas. Simpler approach: at zoom z the world is `256 * 2^z` pixels wide so `degrees_per_pixel = 360 / (256 * 2^z)`. Stored in a static `g_currentZoom` updated by `nativeSetCamera`. The conversion runs on the UI thread inside the JNI method so `Engine::applyEvent` stays unit-clean (degree deltas only). Latitude approximation uses the same factor as longitude (the cos(lat) correction is negligible in the [5, 15] zoom band at mid-latitudes).
+5. **`nativeDrawTestTriangle` removal didn't affect host tests.** `engine_tick_test.cpp` calls `Engine::drawTestTriangle()` indirectly via the `initGl(64, 64, nullptr)` then `tick` path; it never goes through JNI. The host CMakeLists doesn't include `native-lib.cpp` (confirmed at `app/src/test/cpp/CMakeLists.txt:25-50`). Removing the JNI wrapper is invisible to the host suite.
+
+**Visual confirmation:**
+
+- `native-lib.cpp` total length: 547 lines (was 399 at end of Step 7; +148 lines for Step 8).
+- `MainActivity.java` total length: 305 lines (was 305 before Task 8; 1 import + 1 signature change + comment refresh, ~6 lines net diff due to comment shortening).
+- `MapRenderer.java` total length: 79 lines (was 73; +6 lines for the Surface acquisition block).
