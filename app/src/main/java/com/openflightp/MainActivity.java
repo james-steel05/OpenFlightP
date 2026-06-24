@@ -3,6 +3,8 @@ package com.openflightp;
 import androidx.appcompat.app.AppCompatActivity;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.TextView;
 
 import com.openflightp.databinding.ActivityMainBinding;
@@ -20,6 +22,26 @@ public class MainActivity extends AppCompatActivity {
 
     private ActivityMainBinding binding;
 
+    /** File backing the bundled MBTiles database opened in onResume. */
+    private File regional;
+
+    /**
+     * 100 ms overlay refresh loop. {@link #refreshStatusOverlay()} is
+     * re-posted on the main-thread Handler so the status TextView shows
+     * the live camera + frame-stats string without a per-frame UI cost.
+     */
+    private final Handler overlayHandler = new Handler(Looper.getMainLooper());
+
+    private static final long OVERLAY_REFRESH_MS = 100L;
+
+    private final Runnable overlayTick = new Runnable() {
+        @Override
+        public void run() {
+            refreshStatusOverlay();
+            overlayHandler.postDelayed(this, OVERLAY_REFRESH_MS);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -27,10 +49,15 @@ public class MainActivity extends AppCompatActivity {
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
 
-        // Display the C++ handshake string. This is the M1 verification
-        // path: if the TextView populates, the CMake/NDK build, JNI
-        // linkage, and System.loadLibrary call are all proven working.
-        TextView tv = binding.sampleText;
+        // Step 5 mbtiles file — reused by onResume to open the bundled
+        // tile database against the native engine.
+        regional = new File(getFilesDir(), "regional_smoke.mbtiles");
+
+        // Display the C++ handshake string in the status overlay. This
+        // is the M1 verification path: if the TextView populates, the
+        // CMake/NDK build, JNI linkage, and System.loadLibrary call
+        // are all proven working.
+        TextView tv = binding.statusOverlay;
         tv.setText(nativeHandshake());
 
         // M2 storage wiring. Failure of any individual call is logged
@@ -66,7 +93,6 @@ public class MainActivity extends AppCompatActivity {
         // M2 / Step 5 smoke probe — request a tiny z=5..5 download around
         // Johannesburg. With no internet the count will be 0; the call exercises
         // the bounding-box math + schema setup end-to-end.
-        File regional = new File(getFilesDir(), "regional_smoke.mbtiles");
         int dl = nativeDownloadRegion(-26.5, 27.5, -26.0, 28.5, 5, 5,
                                       regional.getAbsolutePath());
         tv.append("  dl=" + dl);
@@ -76,13 +102,61 @@ public class MainActivity extends AppCompatActivity {
         double e = nativeQueryElevation(-26.1392, 28.2460);
         tv.append("  e=" + (Double.isNaN(e) ? "NaN" : String.valueOf(e)));
 
-        // M5 / Step 7 smoke probe — try to init GL on the headless path
-        // (no SurfaceHolder attached). Expected: nativeInitGl returns false,
-        // nativeFrameStats returns "engine-not-ready". The NDK side exercises
-        // the real EGL/GL path on a device.
-        boolean glReady = nativeInitGl(640, 480, 0L);
-        tv.append("  gl=" + (glReady ? "READY" : "off"));
-        tv.append("  fs=" + nativeFrameStats());
+        // The MapGLSurfaceView / MapRenderer now own the GL init/draw
+        // lifecycle. The M5 smoke probe (nativeInitGl(640, 480, 0L),
+        // nativeDrawTestTriangle, nativeFrameStats) has been removed —
+        // Step 8 replaces it with the live render path.
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+
+        // Open the bundled MBTiles file and seed the camera at
+        // Johannesburg (FAOR-ish), zoom 11. The native side returns
+        // false if the file is missing or empty; the engine stays
+        // quiescent and the overlay reports the lack of tiles.
+        if (regional != null) {
+            nativeOpenTilesDatabase(regional.getAbsolutePath());
+            nativeSetCamera(-26.1392, 28.2460, 11.0);
+        }
+
+        // Resume the GL render loop.
+        if (binding != null && binding.mapGl != null) {
+            binding.mapGl.onResume();
+        }
+
+        // 100 ms overlay refresh — camera state + frame stats.
+        overlayHandler.removeCallbacks(overlayTick);
+        overlayHandler.postDelayed(overlayTick, OVERLAY_REFRESH_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        // Stop the overlay refresh before tearing down the GL surface.
+        overlayHandler.removeCallbacks(overlayTick);
+
+        // Pause the GL render loop.
+        if (binding != null && binding.mapGl != null) {
+            binding.mapGl.onPause();
+        }
+
+        // Release the bundled MBTiles so its file handle is freed.
+        nativeCloseTilesDatabase();
+
+        super.onPause();
+    }
+
+    /**
+     * Refresh the status overlay TextView with the live camera state
+     * and frame-stats strings. Runs on the main thread (the Handler
+     * posts to Looper.getMainLooper()).
+     */
+    private void refreshStatusOverlay() {
+        if (binding == null || binding.statusOverlay == null) return;
+        final String cam = nativeCameraState();
+        final String stats = nativeFrameStats();
+        binding.statusOverlay.setText("cam: " + cam + "\nfs: " + stats);
     }
 
     /**
@@ -153,21 +227,24 @@ public class MainActivity extends AppCompatActivity {
 
     /**
      * M5 / Step 7: initialise the EGL/GL ES 3.00 context with the supplied
-     * {@code ANativeWindow*} (passed as a raw long). Returns true on
-     * success. The Java side must wrap the SurfaceHolder's surface in a
-     * native window pointer; for the headless smoke path, this method
-     * returns false and the engine stays quiescent.
+     * {@code ANativeWindow*} (cast as a raw long). Returns true on
+     * success. Called from MapRenderer.onSurfaceCreated.
+     *
+     * <p>Step 8 Task 8 rewrites this JNI symbol to accept a Java
+     * {@code Surface} directly (the C++ side calls
+     * {@code ANativeWindow_fromSurface} to get the ANativeWindow*).
+     * Until then the renderer passes {@code 0L} so the engine stays
+     * quiescent and the JNI signature matches the existing symbol.
      */
-    public static native boolean nativeInitGl(int width, int height,
-                                              long nativeWindowPtr);
+    public static native boolean nativeInitGl(int width, int height, long nativeWindowPtr);
 
     /** M5 / Step 7: resize the GL viewport. No-op if init failed. */
     public static native void nativeResizeGl(int width, int height);
 
-    /** M5 / Step 7: draw one test triangle and swap buffers. */
-    public static native boolean nativeDrawTestTriangle();
-
-    /** M5 / Step 7: tear down the EGL/GL ES context. */
+    /**
+     * M5 / Step 7: tear down the EGL/GL ES context.
+     * Called from MapRenderer / onPause.
+     */
     public static native void nativeShutdownGl();
 
     /**
@@ -176,4 +253,53 @@ public class MainActivity extends AppCompatActivity {
      * or "engine-not-ready" if init failed.
      */
     public static native String nativeFrameStats();
+
+    /**
+     * Step 8: open the bundled MBTiles file as the engine's tile
+     * source. Returns true on success. Called from onResume.
+     */
+    public static native boolean nativeOpenTilesDatabase(String path);
+
+    /** Step 8: close the open MBTiles database. Called from onPause. */
+    public static native void nativeCloseTilesDatabase();
+
+    /**
+     * Step 8: seed the engine's camera state. {@code lat} is
+     * South-positive (project convention). {@code zoom} is clamped
+     * to {@code [kMinZoom, kMaxZoom]}.
+     */
+    public static native void nativeSetCamera(double lat, double lon, double zoom);
+
+    /**
+     * Step 8: append a 2D pan input event (in screen pixels). The
+     * native side converts to lat/lon via the camera's pixel-to-degree
+     * ratio. Called from MapGLSurfaceView's GestureDetector.
+     */
+    public static native void nativeEnqueueScroll(float distanceX, float distanceY);
+
+    /**
+     * Step 8: append a pinch-zoom input event. The native side clamps
+     * the resulting zoom to {@code [kMinZoom, kMaxZoom]}. Called from
+     * MapGLSurfaceView's ScaleGestureDetector.
+     */
+    public static native void nativeEnqueueScale(float factor);
+
+    /**
+     * Step 8: drive one engine frame (animation, input draining,
+     * adaptive load). Called from MapRenderer.onDrawFrame.
+     */
+    public static native void nativeTick(double deltaMs);
+
+    /**
+     * Step 8: issue the visible-tile draw call. Called from
+     * MapRenderer.onDrawFrame.
+     */
+    public static native void nativeDrawTiles();
+
+    /**
+     * Step 8: telemetry string for the status overlay. Format:
+     *   "lat=... lon=... zoom=... vw=... vh=..."
+     * Returns "engine-not-ready" if the engine has not been initialized.
+     */
+    public static native String nativeCameraState();
 }
