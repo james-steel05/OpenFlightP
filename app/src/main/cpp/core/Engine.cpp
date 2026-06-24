@@ -10,7 +10,6 @@
 #include "core/Renderer.hpp"
 #include "core/VertexBuffer.hpp"
 
-#include <cstdio>
 #include <string>
 
 namespace aviation::core {
