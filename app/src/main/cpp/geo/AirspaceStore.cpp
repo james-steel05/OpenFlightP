@@ -12,10 +12,6 @@
 #include "geometry/Tessellator.hpp"
 #include "parser/OpenAirParser.hpp"
 
-#if !defined(AVIATION_HOST_BUILD)
-#include <android/asset_manager.h>
-#endif
-
 namespace aviation::geo {
 
 namespace {
@@ -32,11 +28,11 @@ aviation::geometry::Bounds<double> computeBbox(const aviation::parser::Airspace&
     return b;
 }
 
-// Read an OpenAIR asset file. Host build: use std::ifstream. NDK build:
-// use AAssetManager (the JNI layer resolves the asset path before
-// calling load()). For the host build the path is a regular filesystem
-// path; for the NDK build (Task 6 wires the JNI method) the path is
-// the absolute path the asset extractor writes before load() is called.
+// Read an OpenAIR asset file. The NDK path does NOT use AAssetManager:
+// Task 6's JNI method receives the asset bytes as a byte[] from Java and
+// hands the resulting text straight to the parser (or the engine writes
+// the asset to a temp filesystem path first), so by the time load() runs
+// the path is always a regular filesystem path readable by std::ifstream.
 bool readFile(const std::string& path, std::string& out) noexcept {
     std::ifstream f(path, std::ios::binary);
     if (!f.is_open()) return false;

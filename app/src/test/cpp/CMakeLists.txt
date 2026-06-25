@@ -236,3 +236,10 @@ add_test(NAME airspace_bbox_test COMMAND airspace_bbox_test)
 add_executable(airspace_overlap_test airspace_overlap_test.cpp)
 target_link_libraries(airspace_overlap_test PRIVATE aviation_host)
 add_test(NAME airspace_overlap_test COMMAND airspace_overlap_test)
+
+# Step 9 / Task 2 review fix — synthetic Quadtree spatial-filter test
+# (proves the Quadtree subdivides; uses 5 spread-out bboxes and tight
+# regional queries that return fewer than the total).
+add_executable(airspace_quadtree_filter_test airspace_quadtree_filter_test.cpp)
+target_link_libraries(airspace_quadtree_filter_test PRIVATE aviation_host)
+add_test(NAME airspace_quadtree_filter_test COMMAND airspace_quadtree_filter_test)
