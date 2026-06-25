@@ -77,6 +77,12 @@ bool readFile(const std::string& path, std::string& out) noexcept {
 
 } // namespace
 
+// Preserved for host tests (airspace_overlap_test.cpp writes a snippet
+// to a temp file and calls this) and a hypothetical user-imported
+// OpenAIR file picker (out of scope for Step 9). The bundled-asset
+// path on Android uses loadFromText() because std::ifstream cannot
+// read APK assets — the JNI layer reads the asset via AAssetManager
+// and hands the bytes to loadFromText() instead.
 bool AirspaceStore::load(const std::string& path) noexcept {
     close();
     std::string text;

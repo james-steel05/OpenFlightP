@@ -285,6 +285,10 @@ bool Engine::drawTestTriangle() noexcept {
     return true;
 }
 
+// This method is preserved for explicit one-shot draw invocations from
+// native code, but the render loop uses tick() which calls the
+// renderers directly. If you intend to draw on every frame, use tick()
+// — drawTiles() will not pick up airspaces drawn via tick().
 bool Engine::drawTiles() noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (!isGlReady()) return false;
@@ -394,6 +398,10 @@ void Engine::closeTilesDatabase() noexcept {
 // Step 9 — airspaces overlay surface
 // -----------------------------------------------------------------------
 
+// Preserved for host tests and a hypothetical user-imported OpenAIR file
+// picker (out of scope for Step 9). The bundled-asset path on Android
+// uses openAirspacesDatabaseFromText() because std::ifstream cannot read
+// APK assets.
 bool Engine::openAirspacesDatabase(const std::string& assetPath) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (glState_ == nullptr) return false;
