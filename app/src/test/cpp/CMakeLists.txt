@@ -48,6 +48,10 @@ set(HOST_SOURCES
     # Step 9 / Task 2 — AirspaceStore parses + tessellates + indexes
     # airspaces into a Quadtree.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/AirspaceStore.cpp"
+    # Step 9 / Task 3 — AirspaceRenderer's GL path is gated by
+    # AVIATION_HOST_BUILD; host build exercises only the color-mapping
+    # functions.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/AirspaceRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
@@ -243,3 +247,9 @@ add_test(NAME airspace_overlap_test COMMAND airspace_overlap_test)
 add_executable(airspace_quadtree_filter_test airspace_quadtree_filter_test.cpp)
 target_link_libraries(airspace_quadtree_filter_test PRIVATE aviation_host)
 add_test(NAME airspace_quadtree_filter_test COMMAND airspace_quadtree_filter_test)
+
+# Step 9 / Task 3 — pure color-mapping test for AirspaceRenderer
+# (no GL, no Engine, no real OpenAIR).
+add_executable(airspace_color_test airspace_color_test.cpp)
+target_link_libraries(airspace_color_test PRIVATE aviation_host)
+add_test(NAME airspace_color_test COMMAND airspace_color_test)

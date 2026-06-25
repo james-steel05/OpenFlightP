@@ -1,0 +1,72 @@
+// AirspaceRenderer.hpp — GL-gated batched airspace draw + class-coded
+// color mapping (Step 9 / Task 3).
+//
+// Satisfies: requirements_spec.md §3.1 (Pre-allocation Strategy)
+//            requirements_spec.md §3.2 (Bounded Execution Loops)
+//
+// On every frame the renderer queries the bound AirspaceStore for the
+// set of airspaces whose bbox intersects the visible region (bounded to
+// `AirspaceStore::kMaxVisibleIds == 64`), then emits one fill draw
+// (`glDrawElements(GL_TRIANGLES, ...)`) and one outline draw
+// (`glDrawArrays(GL_LINE_LOOP, ...)`) per visible airspace. The fill
+// uses a translucent (alpha = 64) class-coded color; the outline uses
+// the same RGB at full opacity (alpha = 255).
+//
+// Per-frame allocations are zero: the visible-id buffer, the local
+// index buffer, and the two shader programs are all owned by the
+// renderer and lazily initialized on the first successful frame (see
+// the private `ensureGlBuffers`). On host builds (`AVIATION_HOST_BUILD`
+// defined) the GL body is compiled out and `drawFrame` returns false.
+
+#pragma once
+
+#include <cstdint>
+
+#include "geo/AirspaceStore.hpp"
+
+namespace aviation::geo {
+
+struct Rgba8 { std::uint8_t r, g, b, a; };
+
+// Class-coded fill color for a single OpenAir class character.
+// Alpha is fixed at 64 (~0.25 * 255) so the underlying tile map shows
+// through. Unknown class codes fall through to a neutral grey.
+Rgba8 airspaceFillColor(char classCode) noexcept;
+
+// Class-coded outline color (same RGB as `airspaceFillColor`, but
+// alpha = 255 for a crisp 1-pixel border on the line loop).
+Rgba8 airspaceOutlineColor(char classCode) noexcept;
+
+class AirspaceRenderer {
+public:
+    AirspaceRenderer() noexcept;
+    ~AirspaceRenderer() noexcept;
+
+    AirspaceRenderer(const AirspaceRenderer&)            = delete;
+    AirspaceRenderer& operator=(const AirspaceRenderer&) = delete;
+
+    // Bind (but do NOT own) the airspace store. Call before drawFrame.
+    void attach(AirspaceStore* store) noexcept;
+
+    // Compose the next frame. Returns true on success. The visible-id
+    // set is queried from the bound `AirspaceStore` (capped at
+    // `kMaxVisibleIds = 64`); per airspace we emit one fill draw call
+    // and one outline draw call. Per-frame allocations: zero.
+    //
+    // On host: returns false (no real GL).
+    bool drawFrame() noexcept;
+
+private:
+#if !defined(AVIATION_HOST_BUILD)
+    bool ensureGlBuffers() noexcept;
+#endif
+    AirspaceStore* store_      = nullptr;
+    std::uint32_t  fillVao_    = 0;
+    std::uint32_t  fillVbo_    = 0;
+    std::uint32_t  outVao_     = 0;
+    std::uint32_t  outVbo_     = 0;
+    std::uint32_t  fillProg_   = 0;
+    std::uint32_t  outProg_    = 0;
+};
+
+} // namespace aviation::geo
