@@ -601,7 +601,7 @@ Java_com_openflightp_MainActivity_nativeOpenAirspacesDatabase(JNIEnv* env, jclas
     text.resize(static_cast<std::size_t>(size));
     const int got = AAsset_read(asset, text.data(), static_cast<std::size_t>(size));
     AAsset_close(asset);
-    if (got < 0) return JNI_FALSE;
+    if (got < 0 || static_cast<off_t>(got) != size) return JNI_FALSE;
     return g_engine.openAirspacesDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
 }
 

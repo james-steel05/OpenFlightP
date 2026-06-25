@@ -133,8 +133,8 @@ public class MainActivity extends AppCompatActivity {
         //
         // Step 9 / Task 6: the C++ side now also receives the
         // AssetManager so it can extract the bundled bytes via
-        // AAssetManager_fromJava + AAsset_open (std::ifstream cannot
-        // resolve the "/assets/" prefix).
+        // AAssetManager_fromJava + AAssetManager_open (std::ifstream
+        // cannot resolve the "/assets/" prefix).
         nativeOpenAirspacesDatabase(getAssets(), "/assets/ZA-airspaces.txt");
 
         // Resume the GL render loop.
