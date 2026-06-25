@@ -29,6 +29,14 @@ void Quadtree::clear() noexcept {
     size_ = 0;
 }
 
+void Quadtree::reset(Bounds<double> frame) noexcept {
+    clear();
+    root_        = new Node();
+    root_->frame = frame;
+    root_->isLeaf = true;
+    root_->depth  = 0;
+}
+
 void Quadtree::clearNode(Node* n) noexcept {
     if (n == nullptr) return;
     for (Node* c : n->children) clearNode(c);

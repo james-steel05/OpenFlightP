@@ -34,6 +34,7 @@ set(HOST_SOURCES
     # RenderContext by value) still links on the host.
     "${CMAKE_CURRENT_SOURCE_DIR}/render_context_host_stub.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Tessellator.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/Quadtree.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry/WebMercator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/Camera.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/PngDecoder.cpp"
@@ -44,6 +45,9 @@ set(HOST_SOURCES
     # exercises only the visible-tile picker.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gl_host_stub.cpp"
+    # Step 9 / Task 2 — AirspaceStore parses + tessellates + indexes
+    # airspaces into a Quadtree.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/AirspaceStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
@@ -222,3 +226,13 @@ add_test(NAME tile_cache_eviction_test COMMAND tile_cache_eviction_test)
 add_executable(visible_tile_picker_test visible_tile_picker_test.cpp)
 target_link_libraries(visible_tile_picker_test PRIVATE aviation_host)
 add_test(NAME visible_tile_picker_test COMMAND visible_tile_picker_test)
+
+# Step 9 / Task 2 — AirspaceStore smoke test (synthetic bboxes).
+add_executable(airspace_bbox_test airspace_bbox_test.cpp)
+target_link_libraries(airspace_bbox_test PRIVATE aviation_host)
+add_test(NAME airspace_bbox_test COMMAND airspace_bbox_test)
+
+# Step 9 / Task 2 — AirspaceStore real overlap test (OpenAIR snippet).
+add_executable(airspace_overlap_test airspace_overlap_test.cpp)
+target_link_libraries(airspace_overlap_test PRIVATE aviation_host)
+add_test(NAME airspace_overlap_test COMMAND airspace_overlap_test)

@@ -60,6 +60,11 @@ public:
     bool        empty() const noexcept { return size_ == 0; }
     void        clear() noexcept;
 
+    // Re-initialize the root frame after a clear() so the tree can be
+    // rebuilt. Step 9 / Task 2: AirspaceStore::load() calls close() then
+    // reset() before re-populating.
+    void        reset(Bounds<double> frame = kSAFrame) noexcept;
+
 private:
     struct Entry {
         Bounds<double> bounds;
