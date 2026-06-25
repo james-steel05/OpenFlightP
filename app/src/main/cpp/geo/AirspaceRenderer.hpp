@@ -65,10 +65,11 @@ public:
     // On host: returns false (no real GL).
     bool drawFrame(const Camera& camera) noexcept;
 
-    // Number of airspaces in the visible-id set from the last drawFrame
-    // call (capped at kMaxVisibleIds = 64). Reads a std::atomic so it's
-    // safe to call from any thread. Used by the engine to populate
-    // `airspacesState()` without re-running the Quadtree query.
+    // Number of airspaces in the visible-id set from the last `drawFrame`
+    // call (capped at `kMaxVisibleIds = 64`). GL-thread-only — read on the
+    // same thread that called `drawFrame()`. The engine snapshots this value
+    // inside `tick()` (GL thread) and publishes it to a `std::atomic` for
+    // JNI-side reads via `airspacesState()`.
     std::uint32_t lastVisibleCount() const noexcept;
 
 private:

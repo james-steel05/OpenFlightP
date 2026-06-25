@@ -105,8 +105,8 @@ namespace {
 
 // Lat/lon of the top-left corner of a slippy-map tile at (x, y_slippy, z).
 // `y_slippy` is the top-down slippy y (y=0 at the north). Returns
-// (lat, lon) in North-positive degrees; callers that want South-positive
-// (the project convention) must negate `lat`.
+// (lat, lon) in north-positive degrees (the project convention matching
+// `kSAFrame` and all slippy-map math).
 std::pair<double, double> tileLatLonSlippy(std::uint32_t x, std::uint32_t ySlippy,
                                            int z) noexcept {
     const double n = std::pow(2.0, z);
