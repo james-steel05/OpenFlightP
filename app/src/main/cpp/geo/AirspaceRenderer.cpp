@@ -6,14 +6,22 @@
 // Follows the same pattern as geo::TileRenderer (Step 8) and
 // core::Renderer (Step 7): the GL body is compiled out under
 // AVIATION_HOST_BUILD so the host test can verify the color-mapping
-// path without a real GL context. The two shader programs (fill +
-// outline) and the VAO/VBO pairs are lazily allocated on the first
-// successful frame and torn down in the dtor.
+// path without a real GL context. The two shader programs are lazily
+// compiled + linked on the first successful frame and torn down in
+// the dtor.
+//
+// Per-airspace vertex data is uploaded via client-side pointers
+// (`glVertexAttribPointer` with a RAM pointer) every frame, using the
+// pre-allocated `vertexBuf_` member — no VBO is required. The visible-
+// id buffer is also a pre-allocated member (`ids_`), reserved to
+// `AirspaceStore::kMaxVisibleIds` so the per-frame draw loop performs
+// zero heap allocations.
 
 #include "geo/AirspaceRenderer.hpp"
 
 #include <cstddef>
 #include <cstdio>
+#include <algorithm>
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <GLES3/gl3.h>
@@ -24,6 +32,16 @@ namespace aviation::geo {
 namespace {
 constexpr std::uint8_t kFillAlpha    = 64;   // ~0.25 * 255
 constexpr std::uint8_t kOutlineAlpha = 255;
+
+// South Africa operational frame (matches geometry::kSAFrame). The
+// vertex shader passes (x, y) through to clip space; we map lat/lon
+// to clip coords here so the polygons land inside [-1, +1]^2.
+constexpr double kFrameMinLat = -35.0;
+constexpr double kFrameMaxLat = -22.0;
+constexpr double kFrameMinLon =  16.0;
+constexpr double kFrameMaxLon =  33.0;
+constexpr double kFrameLonSpan = kFrameMaxLon - kFrameMinLon;  // 17.0
+constexpr double kFrameLatSpan = kFrameMaxLat - kFrameMinLat;  // 13.0
 
 Rgba8 fillFor(char c) noexcept {
     switch (c) {
@@ -59,7 +77,11 @@ Rgba8 airspaceOutlineColor(char classCode) noexcept {
     return outlineFor(classCode);
 }
 
-AirspaceRenderer::AirspaceRenderer() noexcept = default;
+AirspaceRenderer::AirspaceRenderer() noexcept {
+    // Reserve the visible-id buffer once; the per-frame draw loop never
+    // re-allocates. Cap at AirspaceStore::kMaxVisibleIds (64).
+    ids_.reserve(AirspaceStore::kMaxVisibleIds);
+}
 
 AirspaceRenderer::~AirspaceRenderer() noexcept {
 #if !defined(AVIATION_HOST_BUILD)
@@ -70,22 +92,6 @@ AirspaceRenderer::~AirspaceRenderer() noexcept {
     if (outProg_ != 0u) {
         glDeleteProgram(outProg_);
         outProg_ = 0u;
-    }
-    if (fillVbo_ != 0u) {
-        glDeleteBuffers(1, &fillVbo_);
-        fillVbo_ = 0u;
-    }
-    if (fillVao_ != 0u) {
-        glDeleteVertexArrays(1, &fillVao_);
-        fillVao_ = 0u;
-    }
-    if (outVbo_ != 0u) {
-        glDeleteBuffers(1, &outVbo_);
-        outVbo_ = 0u;
-    }
-    if (outVao_ != 0u) {
-        glDeleteVertexArrays(1, &outVao_);
-        outVao_ = 0u;
     }
 #endif
 }
@@ -108,12 +114,21 @@ bool AirspaceRenderer::drawFrame() noexcept {
     // caps the result at kMaxVisibleIds (64) so the per-frame draw loop
     // is bounded regardless of the dataset. (Task 6 will narrow the
     // range to `Camera::visibleBbox()` once that helper lands.)
-    std::vector<std::uint32_t> ids;
-    ids.reserve(AirspaceStore::kMaxVisibleIds);
-    store_->visibleIds(aviation::geometry::kSAFrame, ids);
+    ids_.clear();
+    store_->visibleIds(aviation::geometry::kSAFrame, ids_);
+    if (ids_.size() > AirspaceStore::kMaxVisibleIds) {
+        ids_.resize(AirspaceStore::kMaxVisibleIds);
+    }
+    if (ids_.empty()) return true;
+
+    // Resolve the attribute locations once per frame (they're constants
+    // for the program lifetime but cheap to query, and we already have
+    // the programs bound).
+    const GLint fillPosLoc = glGetAttribLocation(fillProg_, "a_pos");
+    const GLint outPosLoc  = glGetAttribLocation(outProg_,  "a_pos");
 
     glUseProgram(fillProg_);
-    for (std::uint32_t id : ids) {
+    for (std::uint32_t id : ids_) {
         const auto& rec = store_->record(id);
         const Rgba8 fill = airspaceFillColor(rec.airspace.classCode);
         const GLint colorLoc = glGetUniformLocation(fillProg_, "u_color");
@@ -122,15 +137,33 @@ bool AirspaceRenderer::drawFrame() noexcept {
                         fill.r / 255.0f, fill.g / 255.0f,
                         fill.b / 255.0f, fill.a / 255.0f);
         }
-        glBindVertexArray(fillVao_);
+        if (fillPosLoc < 0) continue;
+        // Convert polygon (lat, lon) into clip-space (x, y) into
+        // vertexBuf_ (bounded by kMaxAirspaceVertices).
+        const std::size_t polyN = std::min(rec.airspace.polygon.size(),
+            static_cast<std::size_t>(
+                aviation::parser::kMaxAirspaceVertices));
+        for (std::size_t i = 0; i < polyN; ++i) {
+            const auto& v = rec.airspace.polygon[i];
+            vertexBuf_[2 * i    ] = clipX(v.lon);
+            vertexBuf_[2 * i + 1] = clipY(v.lat);
+        }
+        glVertexAttribPointer(static_cast<GLuint>(fillPosLoc), 2,
+                              GL_FLOAT, GL_FALSE, 0,
+                              vertexBuf_.data());
+        glEnableVertexAttribArray(static_cast<GLuint>(fillPosLoc));
+        // Fill uses the pre-computed earcut indices from the record.
         glDrawElements(GL_TRIANGLES,
                        static_cast<GLsizei>(rec.indices.size()),
-                       GL_UNSIGNED_INT, nullptr);
+                       GL_UNSIGNED_INT,
+                       rec.indices.data());
     }
-    glBindVertexArray(0);
+    if (fillPosLoc >= 0) {
+        glDisableVertexAttribArray(static_cast<GLuint>(fillPosLoc));
+    }
 
     glUseProgram(outProg_);
-    for (std::uint32_t id : ids) {
+    for (std::uint32_t id : ids_) {
         const auto& rec = store_->record(id);
         const Rgba8 out = airspaceOutlineColor(rec.airspace.classCode);
         const GLint colorLoc = glGetUniformLocation(outProg_, "u_color");
@@ -139,28 +172,46 @@ bool AirspaceRenderer::drawFrame() noexcept {
                         out.r / 255.0f, out.g / 255.0f,
                         out.b / 255.0f, out.a / 255.0f);
         }
-        glBindVertexArray(outVao_);
-        glDrawArrays(GL_LINE_LOOP, 0,
-                     static_cast<GLsizei>(rec.airspace.polygon.size()));
+        if (outPosLoc < 0) continue;
+        const std::size_t polyN = std::min(rec.airspace.polygon.size(),
+            static_cast<std::size_t>(
+                aviation::parser::kMaxAirspaceVertices));
+        for (std::size_t i = 0; i < polyN; ++i) {
+            const auto& v = rec.airspace.polygon[i];
+            vertexBuf_[2 * i    ] = clipX(v.lon);
+            vertexBuf_[2 * i + 1] = clipY(v.lat);
+        }
+        glVertexAttribPointer(static_cast<GLuint>(outPosLoc), 2,
+                              GL_FLOAT, GL_FALSE, 0,
+                              vertexBuf_.data());
+        glEnableVertexAttribArray(static_cast<GLuint>(outPosLoc));
+        glDrawArrays(GL_LINE_LOOP, 0, static_cast<GLsizei>(polyN));
     }
-    glBindVertexArray(0);
+    if (outPosLoc >= 0) {
+        glDisableVertexAttribArray(static_cast<GLuint>(outPosLoc));
+    }
     return true;
 #endif
 }
 
 #if !defined(AVIATION_HOST_BUILD)
+float AirspaceRenderer::clipX(double lon) noexcept {
+    return static_cast<float>((lon - kFrameMinLon) / kFrameLonSpan * 2.0 - 1.0);
+}
+
+float AirspaceRenderer::clipY(double lat) noexcept {
+    return static_cast<float>((lat - kFrameMinLat) / kFrameLatSpan * 2.0 - 1.0);
+}
+
 bool AirspaceRenderer::ensureGlBuffers() noexcept {
-    if (fillProg_ != 0u && outProg_ != 0u &&
-        fillVao_  != 0u && fillVbo_ != 0u &&
-        outVao_   != 0u && outVbo_  != 0u) {
+    if (fillProg_ != 0u && outProg_ != 0u) {
         return true;
     }
 
-    // Shader sources. The vertex shader passes (lon, lat) world coords
-    // through to clip space (the engine applies the world->clip transform
-    // when the buffer is uploaded; the draw call here just emits the
-    // already-projected quad). The fragment shader tints with the per-
-    // airspace RGBA from the `u_color` uniform.
+    // Shader sources. The vertex shader passes (x, y) clip-space
+    // coords through to gl_Position; drawFrame() pre-projects the
+    // polygon's lat/lon into vertexBuf_. The fragment shader tints
+    // with the per-airspace RGBA from the `u_color` uniform.
     constexpr const char* kFillVertexSrc =
         "#version 300 es\n"
         "precision highp float;\n"
@@ -237,48 +288,6 @@ bool AirspaceRenderer::ensureGlBuffers() noexcept {
             return false;
         }
     }
-
-    if (fillVao_ == 0u) glGenVertexArrays(1, &fillVao_);
-    if (fillVbo_ == 0u) glGenBuffers(1, &fillVbo_);
-    if (outVao_  == 0u) glGenVertexArrays(1, &outVao_);
-    if (outVbo_  == 0u) glGenBuffers(1, &outVbo_);
-    if (fillVao_ == 0u || fillVbo_ == 0u ||
-        outVao_  == 0u || outVbo_  == 0u) return false;
-
-    // Fill VAO: a_pos attribute only. The drawFrame path re-uploads
-    // tessellated vertex + index buffers per airspace.
-    glBindVertexArray(fillVao_);
-    glBindBuffer(GL_ARRAY_BUFFER, fillVbo_);
-    glBufferData(GL_ARRAY_BUFFER,
-                 static_cast<GLsizeiptr>(
-                     aviation::parser::kMaxAirspaceVertices * 2 * sizeof(float)),
-                 nullptr, GL_DYNAMIC_DRAW);
-    const GLint fillPosLoc = glGetAttribLocation(fillProg_, "a_pos");
-    if (fillPosLoc >= 0) {
-        glEnableVertexAttribArray(static_cast<GLuint>(fillPosLoc));
-        glVertexAttribPointer(static_cast<GLuint>(fillPosLoc), 2, GL_FLOAT,
-                              GL_FALSE, 2 * sizeof(float),
-                              reinterpret_cast<void*>(0));
-    }
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-    // Outline VAO: same layout, just consumed with GL_LINE_LOOP.
-    glBindVertexArray(outVao_);
-    glBindBuffer(GL_ARRAY_BUFFER, outVbo_);
-    glBufferData(GL_ARRAY_BUFFER,
-                 static_cast<GLsizeiptr>(
-                     aviation::parser::kMaxAirspaceVertices * 2 * sizeof(float)),
-                 nullptr, GL_DYNAMIC_DRAW);
-    const GLint outPosLoc = glGetAttribLocation(outProg_, "a_pos");
-    if (outPosLoc >= 0) {
-        glEnableVertexAttribArray(static_cast<GLuint>(outPosLoc));
-        glVertexAttribPointer(static_cast<GLuint>(outPosLoc), 2, GL_FLOAT,
-                              GL_FALSE, 2 * sizeof(float),
-                              reinterpret_cast<void*>(0));
-    }
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
     return true;
 }
 #endif

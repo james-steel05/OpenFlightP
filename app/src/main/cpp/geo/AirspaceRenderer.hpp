@@ -12,17 +12,23 @@
 // uses a translucent (alpha = 64) class-coded color; the outline uses
 // the same RGB at full opacity (alpha = 255).
 //
-// Per-frame allocations are zero: the visible-id buffer, the local
-// index buffer, and the two shader programs are all owned by the
+// Per-frame allocations are zero: the visible-id buffer, the per-airspace
+// vertex buffer, and the two shader programs are all owned by the
 // renderer and lazily initialized on the first successful frame (see
-// the private `ensureGlBuffers`). On host builds (`AVIATION_HOST_BUILD`
-// defined) the GL body is compiled out and `drawFrame` returns false.
+// the private `ensureGlBuffers`). The per-airspace vertex buffer is
+// sized to `2 * OpenAirParser::kMaxAirspaceVertices` floats (~256 KB)
+// — too large for the stack on Android, so it lives on the renderer.
+// On host builds (`AVIATION_HOST_BUILD` defined) the GL body is
+// compiled out and `drawFrame` returns false.
 
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <vector>
 
 #include "geo/AirspaceStore.hpp"
+#include "parser/AirspaceTypes.hpp"
 
 namespace aviation::geo {
 
@@ -59,14 +65,21 @@ public:
 private:
 #if !defined(AVIATION_HOST_BUILD)
     bool ensureGlBuffers() noexcept;
+    // Convert a (lat, lon) into clip-space (-1..+1) using the hard-
+    // bounded South Africa operational frame. Per the Step 9 design
+    // the engine will replace this with a Camera-based projection in
+    // Task 6; for now it keeps the polygons on-screen.
+    static float clipX(double lon) noexcept;
+    static float clipY(double lat) noexcept;
 #endif
     AirspaceStore* store_      = nullptr;
-    std::uint32_t  fillVao_    = 0;
-    std::uint32_t  fillVbo_    = 0;
-    std::uint32_t  outVao_     = 0;
-    std::uint32_t  outVbo_     = 0;
     std::uint32_t  fillProg_   = 0;
     std::uint32_t  outProg_    = 0;
+    // Persistent buffers (per-frame allocations: zero).
+    std::vector<std::uint32_t> ids_;  // capacity reserved to kMaxVisibleIds
+    // 2 floats per vertex (x, y), bounded to kMaxAirspaceVertices.
+    // 32768 * 2 * 4 = 256 KB — too large for the stack on Android.
+    std::array<float, 2 * aviation::parser::kMaxAirspaceVertices> vertexBuf_{};
 };
 
 } // namespace aviation::geo
