@@ -122,6 +122,13 @@ public class MainActivity extends AppCompatActivity {
             nativeSetCamera(-26.1392, 28.2460, 11.0);
         }
 
+        // Step 9: open the bundled OpenAIR airspace asset so the
+        // engine can overlay airspaces on top of the tile map. The
+        // asset path "/assets/ZA-airspaces.txt" is what
+        // AAssetManager_open expects. Called after the tile database
+        // open so the airspaces overlay has a camera frame to attach to.
+        nativeOpenAirspacesDatabase("/assets/ZA-airspaces.txt");
+
         // Resume the GL render loop.
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onResume();
@@ -142,6 +149,10 @@ public class MainActivity extends AppCompatActivity {
             binding.mapGl.onPause();
         }
 
+        // Step 9: release the bundled airspace source so its index is torn down
+        // before we close the tile database. Mirrors the onResume open order.
+        nativeCloseAirspacesDatabase();
+
         // Release the bundled MBTiles so its file handle is freed.
         nativeCloseTilesDatabase();
 
@@ -155,9 +166,13 @@ public class MainActivity extends AppCompatActivity {
      */
     private void refreshStatusOverlay() {
         if (binding == null || binding.statusOverlay == null) return;
-        final String cam = nativeCameraState();
-        final String stats = nativeFrameStats();
-        binding.statusOverlay.setText("cam: " + cam + "\nfs: " + stats);
+        final String cam      = nativeCameraState();
+        final String air      = nativeAirspacesState();
+        final String stats    = nativeFrameStats();
+        binding.statusOverlay.setText(
+            "cam: "    + cam   + "\n" +
+            "air: "    + air   + "\n" +
+            "fs: "     + stats);
     }
 
     /**
@@ -263,6 +278,23 @@ public class MainActivity extends AppCompatActivity {
 
     /** Step 8: close the open MBTiles database. Called from onPause. */
     public static native void nativeCloseTilesDatabase();
+
+    /**
+     * Step 9: open the bundled OpenAIR airspace asset as the engine's
+     * airspace overlay source. Returns true on success. Called from
+     * onResume after {@link #nativeOpenTilesDatabase(String)}.
+     */
+    public static native boolean nativeOpenAirspacesDatabase(String path);
+
+    /** Step 9: close the bundled airspace source. Called from onPause. */
+    public static native void nativeCloseAirspacesDatabase();
+
+    /**
+     * Step 9: telemetry string for the airspaces overlay status line.
+     * Format: "airspaces: N visible / M total" (or "engine-not-ready"
+     * if the engine has not been initialized).
+     */
+    public static native String nativeAirspacesState();
 
     /**
      * Step 8: seed the engine's camera state. {@code lat} is
