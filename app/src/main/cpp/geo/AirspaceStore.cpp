@@ -1,6 +1,12 @@
 // AirspaceStore.cpp — parse + tessellate + Quadtree-index airspaces (Step 9)
 //
 // Satisfies: requirements_spec.md §3.1 (Pre-allocation Strategy)
+//
+// Step 9 / Task 6 — split the load() path so the JNI layer can hand the
+// store a pre-read text payload (via AAssetManager) and bypass file I/O
+// entirely. `load(path)` now delegates to `loadFromText(text)` after
+// reading the file with std::ifstream; both end up in the same
+// parse-and-index routine.
 
 #include "geo/AirspaceStore.hpp"
 
@@ -28,11 +34,38 @@ aviation::geometry::Bounds<double> computeBbox(const aviation::parser::Airspace&
     return b;
 }
 
-// Read an OpenAIR asset file. The NDK path does NOT use AAssetManager:
-// Task 6's JNI method receives the asset bytes as a byte[] from Java and
-// hands the resulting text straight to the parser (or the engine writes
-// the asset to a temp filesystem path first), so by the time load() runs
-// the path is always a regular filesystem path readable by std::ifstream.
+// Parse + index an in-memory OpenAIR text payload. Shared by
+// load(path) (after file read) and loadFromText(text) (direct from
+// JNI). Returns true on non-empty parse; closes the previous dataset
+// before re-indexing so a re-load on a populated store works.
+bool parseAndIndex(const std::string& text,
+                   std::vector<AirspaceRecord>& records,
+                   aviation::geometry::Quadtree& index,
+                   std::size_t& sizeOut) noexcept {
+    const auto parsed = aviation::parser::OpenAirParser::parseString(text);
+    if (parsed.empty()) return false;
+
+    records.clear();
+    records.reserve(parsed.size());
+    index.reset(); // re-init root after clear() so inserts work
+
+    for (std::uint32_t i = 0; i < parsed.size(); ++i) {
+        const auto& a = parsed[i];
+        AirspaceRecord rec;
+        rec.airspace = a;
+        rec.indices  = aviation::geometry::Tessellator::trianguate(a);
+        rec.bbox     = computeBbox(a);
+        const auto id = static_cast<std::uint32_t>(records.size());
+        records.push_back(std::move(rec));
+        index.insert(records.back().bbox, id);
+    }
+    sizeOut = records.size();
+    return true;
+}
+
+// Read an OpenAIR asset file from a regular filesystem path. Used by
+// load(path); the NDK JNI path skips this entirely and calls
+// loadFromText(text) directly with bytes from AAssetManager.
 bool readFile(const std::string& path, std::string& out) noexcept {
     std::ifstream f(path, std::ios::binary);
     if (!f.is_open()) return false;
@@ -48,25 +81,12 @@ bool AirspaceStore::load(const std::string& path) noexcept {
     close();
     std::string text;
     if (!readFile(path, text)) return false;
+    return parseAndIndex(text, records_, index_, size_);
+}
 
-    const auto parsed = aviation::parser::OpenAirParser::parseString(text);
-    if (parsed.empty()) return false;
-
-    records_.reserve(parsed.size());
-    index_.reset(); // re-init root after close() so inserts work
-
-    for (std::uint32_t i = 0; i < parsed.size(); ++i) {
-        const auto& a = parsed[i];
-        AirspaceRecord rec;
-        rec.airspace = a;
-        rec.indices  = aviation::geometry::Tessellator::trianguate(a);
-        rec.bbox     = computeBbox(a);
-        const auto id = static_cast<std::uint32_t>(records_.size());
-        records_.push_back(std::move(rec));
-        index_.insert(records_.back().bbox, id);
-    }
-    size_ = records_.size();
-    return true;
+bool AirspaceStore::loadFromText(const std::string& text) noexcept {
+    close();
+    return parseAndIndex(text, records_, index_, size_);
 }
 
 void AirspaceStore::close() noexcept {

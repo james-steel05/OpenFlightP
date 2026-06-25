@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.content.res.AssetManager;
 import android.view.Surface;
 import android.widget.TextView;
 
@@ -125,9 +126,16 @@ public class MainActivity extends AppCompatActivity {
         // Step 9: open the bundled OpenAIR airspace asset so the
         // engine can overlay airspaces on top of the tile map. The
         // asset path "/assets/ZA-airspaces.txt" is what
-        // AAssetManager_open expects. Called after the tile database
-        // open so the airspaces overlay has a camera frame to attach to.
-        nativeOpenAirspacesDatabase("/assets/ZA-airspaces.txt");
+        // AAssetManager_open expects (after stripping the leading
+        // "/assets/" prefix to get "ZA-airspaces.txt"). Called after
+        // the tile database open so the airspaces overlay has a
+        // camera frame to attach to.
+        //
+        // Step 9 / Task 6: the C++ side now also receives the
+        // AssetManager so it can extract the bundled bytes via
+        // AAssetManager_fromJava + AAsset_open (std::ifstream cannot
+        // resolve the "/assets/" prefix).
+        nativeOpenAirspacesDatabase(getAssets(), "/assets/ZA-airspaces.txt");
 
         // Resume the GL render loop.
         if (binding != null && binding.mapGl != null) {
@@ -283,8 +291,15 @@ public class MainActivity extends AppCompatActivity {
      * Step 9: open the bundled OpenAIR airspace asset as the engine's
      * airspace overlay source. Returns true on success. Called from
      * onResume after {@link #nativeOpenTilesDatabase(String)}.
+     *
+     * <p>Step 9 / Task 6: the signature gained a leading
+     * {@link AssetManager} parameter so the C++ side can read the
+     * bundled asset via {@code AAssetManager_open} — the path is an
+     * Android asset path (e.g. {@code "/assets/ZA-airspaces.txt"})
+     * that {@code std::ifstream} cannot resolve. Java passes
+     * {@code getAssets()} so the asset lives in the application APK.
      */
-    public static native boolean nativeOpenAirspacesDatabase(String path);
+    public static native boolean nativeOpenAirspacesDatabase(AssetManager mgr, String path);
 
     /** Step 9: close the bundled airspace source. Called from onPause. */
     public static native void nativeCloseAirspacesDatabase();

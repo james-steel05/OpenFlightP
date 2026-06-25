@@ -412,6 +412,23 @@ bool Engine::openAirspacesDatabase(const std::string& assetPath) noexcept {
 #endif
 }
 
+bool Engine::openAirspacesDatabaseFromText(const std::string& text) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (!glState_->airspaceStore_.loadFromText(text)) return false;
+    // Same wiring as openAirspacesDatabase(path): attach the renderer to
+    // the engine's private store and reset the visible counter so the
+    // status overlay reports the new dataset's visible count on the
+    // next tick.
+    glState_->airspaceRenderer_.attach(&glState_->airspaceStore_);
+    glState_->visibleAirspaces_.store(0);
+    return true;
+#else
+    (void)text;
+    return false;
+#endif
+}
+
 void Engine::closeAirspacesDatabase() noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (glState_ == nullptr) return;

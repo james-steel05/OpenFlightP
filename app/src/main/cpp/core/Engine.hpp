@@ -178,7 +178,20 @@ public:
     // the engine's private `airspaceStore_` and attaches it to the
     // AirspaceRenderer; the next `tick(dtMs)` will draw the overlay on
     // top of the tile map. Returns false if the file cannot be parsed.
+    //
+    // Step 9 / Task 6: `openAirspacesDatabase(path)` is preserved for
+    // future asset-resolution paths that do produce a filesystem path
+    // (e.g. a user-imported OpenAIR file). The bundled-APK path uses
+    // `openAirspacesDatabaseFromText(text)` so the JNI layer can hand
+    // the engine the bytes extracted via AAssetManager, bypassing
+    // std::ifstream entirely (which cannot open Android assets).
     bool openAirspacesDatabase(const std::string& assetPath) noexcept;
+
+    // Open an in-memory OpenAIR text payload as the airspace source.
+    // Equivalent to `openAirspacesDatabase(path)` but skips the file
+    // I/O step. Used by the JNI layer after reading the bundled
+    // asset via AAssetManager.
+    bool openAirspacesDatabaseFromText(const std::string& text) noexcept;
 
     // Close the bundled airspace source. Safe to call when the database
     // was never opened.

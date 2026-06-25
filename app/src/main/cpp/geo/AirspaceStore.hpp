@@ -33,6 +33,12 @@ public:
     static constexpr std::size_t kMaxVisibleIds = 64;
 
     bool load(const std::string& path) noexcept;
+
+    // Parse + index an in-memory OpenAIR text payload. Equivalent to
+    // load(path) but without the file I/O step. Used by the JNI layer
+    // after reading the bundled asset via AAssetManager.
+    bool loadFromText(const std::string& text) noexcept;
+
     void close() noexcept;
 
     void visibleIds(const aviation::geometry::Bounds<double>& range,

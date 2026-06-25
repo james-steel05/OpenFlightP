@@ -1,6 +1,6 @@
 // native-lib.cpp — JNI handshake + storage + parser + render-loop surface
 //                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6,
-//                   M5 / Step 7, Step 8)
+//                   M5 / Step 7, Step 8, Step 9)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
 //            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6 + Step 7 + Step 8
@@ -35,6 +35,8 @@
 
 #include <jni.h>
 #include <GLES3/gl3.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
@@ -542,6 +544,90 @@ Java_com_openflightp_MainActivity_nativeOpenTilesDatabase(JNIEnv* env, jclass,
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeCloseTilesDatabase(JNIEnv*, jclass) {
     g_engine.closeTilesDatabase();
+}
+
+// ---------------------------------------------------------------------------
+// Step 9 — airspaces overlay JNI surface
+// ---------------------------------------------------------------------------
+//
+// The bundled OpenAIR asset lives inside the APK and is therefore NOT
+// reachable via `std::ifstream` from C++. The Java side passes the
+// `AssetManager` (acquired via `getAssets()`) so the native code can
+// resolve the asset path through `AAssetManager_open`, read the bytes
+// into a `std::string`, and hand them straight to
+// `Engine::openAirspacesDatabaseFromText` — bypassing the file system
+// entirely. The Java path argument carries the standard
+// "/assets/ZA-airspaces.txt" form; the native side strips the
+// "/assets/" prefix to get the AAsset-relative name "ZA-airspaces.txt".
+
+// Open the bundled OpenAIR airspace asset. Returns JNI_TRUE on a
+// successful parse + tessellate + Quadtree-index build. Called from
+// onResume after nativeOpenTilesDatabase so the overlay has a camera
+// frame to attach to.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenAirspacesDatabase(JNIEnv* env, jclass,
+                                                              jobject assetManager,
+                                                              jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    // Copy the path then release the JNI string before doing any
+    // additional work that might call back into the JVM (avoids the
+    // "pending exception" footgun).
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    // Strip the Android "/assets/" prefix to get the AAsset-relative
+    // name (e.g. "/assets/ZA-airspaces.txt" -> "ZA-airspaces.txt").
+    std::string name = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
+    }
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_BUFFER);
+    if (asset == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenAirspacesDatabase: AAssetManager_open(%s) failed",
+                            name.c_str());
+        return JNI_FALSE;
+    }
+    const off_t size = AAsset_getLength(asset);
+    if (size <= 0) {
+        AAsset_close(asset);
+        return JNI_FALSE;
+    }
+    std::string text;
+    text.resize(static_cast<std::size_t>(size));
+    const int got = AAsset_read(asset, text.data(), static_cast<std::size_t>(size));
+    AAsset_close(asset);
+    if (got < 0) return JNI_FALSE;
+    return g_engine.openAirspacesDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Close the bundled airspace source and tear down the index. Safe to
+// call when the asset was never opened. Called from onPause before
+// nativeCloseTilesDatabase so the overlay stops drawing first.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeCloseAirspacesDatabase(JNIEnv*, jclass) {
+    g_engine.closeAirspacesDatabase();
+}
+
+// Telemetry string for the airspaces overlay status line. Format:
+//   "airspaces: N visible / M total"
+// Returns "engine-not-ready" if the engine has not been initialised.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeAirspacesState(JNIEnv* env, jclass) {
+    if (!g_engine.isGlReady()) {
+        return env->NewStringUTF("engine-not-ready");
+    }
+    const auto s = g_engine.airspacesState();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf),
+                  "airspaces: %u visible / %u total",
+                  static_cast<unsigned>(s.visible),
+                  static_cast<unsigned>(s.total));
+    return env->NewStringUTF(buf);
 }
 
 } // extern "C"
