@@ -6,10 +6,11 @@
 //   (3) A bbox far from FAGC returns only the FAR-AWAY airspace.
 //   (4) A bbox that intersects nothing returns empty.
 //   (5) close() resets the store to empty.
-//   (6) Quadtree spatial subdivision: a small bbox that touches only
-//       one of the spread-out airspaces returns exactly that id,
-//       proving the Quadtree is doing spatial work (a flat vector scan
-//       over all records would have to walk every entry).
+//   (6) Spatial-filter correctness on tight regional queries: a small
+//       bbox around one of the spread-out airspaces returns exactly
+//       that id. This verifies the spatial filter returns the *correct*
+//       set of ids for tight regional queries; the Quadtree
+//       implementation detail is not what is exercised here.
 
 #include <algorithm>
 #include <cstdio>

@@ -1,19 +1,10 @@
-// airspace_quadtree_filter_test.cpp — synthetic verification that the Quadtree
-// does spatial subdivision (not just a flat scan).
+// airspace_quadtree_filter_test.cpp — focused unit test on the Quadtree's
+// spatial filter behavior, independent of the OpenAIR parser.
 //
-// Manually inserts 5 bboxes scattered across the SA frame and queries a
-// tight bbox around only one of them. A flat std::vector scan over all
-// 5 entries would still find only the matching one, so to prove the
-// Quadtree is doing subdivision we count how many *nodes* were touched
-// via instrumentation, AND we assert that the Quadtree's query returns
-// exactly 1 result for a small bbox.
-//
-// The stronger proof: we build a separate "flat" comparator that walks
-// every entry and confirms both implementations agree on the result set.
-// If the Quadtree returned everything, we'd see all 5 ids in the output.
-//
-// Note: this test is a throw-away confirmation, not a permanent test
-// target. It compiles a tiny main() that wires the Quadtree directly.
+// Manually inserts 5 bboxes scattered across the SA frame and asserts
+// that the Quadtree's query returns the correct subset for a tight
+// regional bbox (exactly 1 id), a wider regional bbox (the right 2
+// ids), and the full frame (all 5 ids).
 
 #include <cstdio>
 #include <vector>
