@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "geo/AirspaceStore.hpp"
+#include "geo/Camera.hpp"
 #include "parser/AirspaceTypes.hpp"
 
 namespace aviation::geo {
@@ -55,12 +56,20 @@ public:
     void attach(AirspaceStore* store) noexcept;
 
     // Compose the next frame. Returns true on success. The visible-id
-    // set is queried from the bound `AirspaceStore` (capped at
-    // `kMaxVisibleIds = 64`); per airspace we emit one fill draw call
-    // and one outline draw call. Per-frame allocations: zero.
+    // set is queried from the bound `AirspaceStore` against the camera's
+    // `visibleBbox()` (so we only test airspaces whose bbox intersects
+    // the visible viewport), capped at `kMaxVisibleIds = 64`; per
+    // airspace we emit one fill draw call and one outline draw call.
+    // Per-frame allocations: zero.
     //
     // On host: returns false (no real GL).
-    bool drawFrame() noexcept;
+    bool drawFrame(const Camera& camera) noexcept;
+
+    // Number of airspaces in the visible-id set from the last drawFrame
+    // call (capped at kMaxVisibleIds = 64). Reads a std::atomic so it's
+    // safe to call from any thread. Used by the engine to populate
+    // `airspacesState()` without re-running the Quadtree query.
+    std::uint32_t lastVisibleCount() const noexcept;
 
 private:
 #if !defined(AVIATION_HOST_BUILD)
@@ -75,6 +84,11 @@ private:
     AirspaceStore* store_      = nullptr;
     std::uint32_t  fillProg_   = 0;
     std::uint32_t  outProg_    = 0;
+    // Last-frame visible-id count, exposed via lastVisibleCount().
+    // Updated by drawFrame() under the same single-thread that owns
+    // the GL context; the engine reads it without a lock because the
+    // GL thread is the only writer.
+    std::uint32_t  lastVisibleCount_ = 0;
     // Persistent buffers (per-frame allocations: zero).
     std::vector<std::uint32_t> ids_;  // capacity reserved to kMaxVisibleIds
     // 2 floats per vertex (x, y), bounded to kMaxAirspaceVertices.

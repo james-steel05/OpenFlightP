@@ -1,15 +1,16 @@
 // Engine.cpp — Aviation Navigation Engine core façade implementation
-//              (M5 / Step 7, Step 8)
+//              (M5 / Step 7, Step 8, Step 9)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
 //            requirements_spec.md §3.2 (Requirements Traceability)
 //
 // The Step 8 visible-tile-map surface (camera, input queue, bundled
-// MBTiles, drawTiles) is gated by AVIATION_HOST_BUILD so the host test
-// harness doesn't pull in storage/ geo dependencies. The host path
-// satisfies Step 7's deterministic-tick contract identically; the new
-// Step 8 methods become no-ops on host (returning false / default).
+// MBTiles, drawTiles) and the Step 9 airspaces overlay surface are
+// both gated by AVIATION_HOST_BUILD so the host test harness doesn't
+// pull in storage/ geo dependencies. The host path satisfies Step 7's
+// deterministic-tick contract identically; the new Step 8 / Step 9
+// methods become no-ops on host (returning false / default).
 
 #include "core/Engine.hpp"
 
@@ -25,10 +26,13 @@
 #if !defined(AVIATION_HOST_BUILD)
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <utility>
 #include <vector>
 
+#include "geo/AirspaceRenderer.hpp"
+#include "geo/AirspaceStore.hpp"
 #include "geo/Camera.hpp"
 #include "geo/PngDecoder.hpp"
 #include "geo/TileCache.hpp"
@@ -65,6 +69,15 @@ struct Engine::GlState {
     // `&decoder_` by reference through `this`.
     aviation::geo::TileCache*            tileCache_   = nullptr;
     aviation::geo::TileRenderer          tileRenderer_{};
+
+    // Step 9 — airspaces overlay state. The store parses + tessellates
+    // + Quadtree-indexes the OpenAIR asset; the renderer queries the
+    // visible-bbox set per frame and emits one fill + one outline draw
+    // per visible airspace. `visibleAirspaces_` is updated by `tick`
+    // so the JNI status overlay can read it without locking.
+    aviation::geo::AirspaceStore         airspaceStore_{};
+    aviation::geo::AirspaceRenderer      airspaceRenderer_{};
+    std::atomic<std::uint32_t>           visibleAirspaces_{0};
 
     // Bounded input queue (kMaxInputEvents). Producer = JNI layer
     // (UI thread); consumer = `tick` (GL thread). A mutex serialises
@@ -218,6 +231,30 @@ bool Engine::tick(double dtMs) noexcept {
         glState_->cam_.width  = glState_->width;
         glState_->cam_.height = glState_->height;
     }
+
+    // Per-frame draw dispatch: tile map first, then the airspace
+    // overlay on top. Snapshot the camera once under the lock so the
+    // two draws see a consistent (lat, lon, zoom) and the bbox query
+    // matches the visible-tile set.
+    aviation::geo::Camera snap;
+    {
+        std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+        snap = glState_->cam_;
+    }
+    if (glState_->tileCache_ != nullptr) {
+        glState_->tileRenderer_.drawFrame(snap);
+    }
+    // The airspace overlay must always run last so the translucent fills
+    // land on top of the tile map. The renderer queries the store via
+    // its own visibleIds(cameraBbox) and exposes the count via
+    // `lastVisibleCount()` so we don't re-run the Quadtree query here.
+    if (!glState_->airspaceStore_.empty()) {
+        glState_->airspaceRenderer_.drawFrame(snap);
+        glState_->visibleAirspaces_.store(
+            glState_->airspaceRenderer_.lastVisibleCount());
+    } else {
+        glState_->visibleAirspaces_.store(0);
+    }
 #endif
 
     stats_.frames   += 1;
@@ -351,6 +388,47 @@ void Engine::closeTilesDatabase() noexcept {
     }
     glState_->tileStore_.close();
 #endif
+}
+
+// -----------------------------------------------------------------------
+// Step 9 — airspaces overlay surface
+// -----------------------------------------------------------------------
+
+bool Engine::openAirspacesDatabase(const std::string& assetPath) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (!glState_->airspaceStore_.load(assetPath)) return false;
+    // Wire the renderer against the engine's private store. The renderer
+    // does NOT own the store — when closeAirspacesDatabase() runs we
+    // detach and call airspaceStore_.close() ourselves.
+    glState_->airspaceRenderer_.attach(&glState_->airspaceStore_);
+    // Reset the visible counter — the new dataset may have a different
+    // total/visible count than the previous one.
+    glState_->visibleAirspaces_.store(0);
+    return true;
+#else
+    (void)assetPath;
+    return false;
+#endif
+}
+
+void Engine::closeAirspacesDatabase() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->airspaceRenderer_.attach(nullptr);
+    glState_->airspaceStore_.close();
+    glState_->visibleAirspaces_.store(0);
+#endif
+}
+
+AirspacesState Engine::airspacesState() const noexcept {
+    AirspacesState out{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return out;
+    out.visible = glState_->visibleAirspaces_.load();
+    out.total   = static_cast<std::uint32_t>(glState_->airspaceStore_.size());
+#endif
+    return out;
 }
 
 } // namespace aviation::core

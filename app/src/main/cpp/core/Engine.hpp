@@ -1,4 +1,5 @@
-// Engine.hpp — Aviation Navigation Engine core façade (M5 / Step 7, Step 8)
+// Engine.hpp — Aviation Navigation Engine core façade
+//              (M5 / Step 7, Step 8, Step 9)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
@@ -15,6 +16,12 @@
 // bundled MBTiles; `drawTiles` drives the geo::TileRenderer per frame.
 // `drawTestTriangle` is preserved for the existing host tests and APK
 // smoke probe.
+//
+// Step 9 overlays colored airspaces on top of the tile map. The
+// `openAirspacesDatabase` / `closeAirspacesDatabase` / `airspacesState`
+// surface mirrors the tile-DB API; `tick(dtMs)` now drives both
+// `drawTiles()` and `airspaceRenderer_.drawFrame()` so the per-frame
+// overlay is composited atomically after the tile draw.
 
 #pragma once
 
@@ -66,6 +73,15 @@ struct CameraState {
     double        zoom     = 0.0;
     std::uint32_t viewportW = 0;
     std::uint32_t viewportH = 0;
+};
+
+// Step 9 — airspaces overlay telemetry. `visible` is the count of
+// airspaces whose bbox intersects the camera's visible viewport on
+// the last `tick(dtMs)`; `total` is the total loaded count. Exposed
+// to the JNI layer for the status overlay.
+struct AirspacesState {
+    std::uint32_t visible = 0;
+    std::uint32_t total   = 0;
 };
 
 // A single input gesture (touch scroll or pinch scale) — Step 8 /
@@ -154,6 +170,24 @@ public:
     // textures. Safe to call when the database was never opened.
     void closeTilesDatabase() noexcept;
 
+    // -------------------------------------------------------------------
+    // Step 9 — airspaces overlay surface
+    // -------------------------------------------------------------------
+
+    // Open a local OpenAIR asset as the bundled airspace source. Wires
+    // the engine's private `airspaceStore_` and attaches it to the
+    // AirspaceRenderer; the next `tick(dtMs)` will draw the overlay on
+    // top of the tile map. Returns false if the file cannot be parsed.
+    bool openAirspacesDatabase(const std::string& assetPath) noexcept;
+
+    // Close the bundled airspace source. Safe to call when the database
+    // was never opened.
+    void closeAirspacesDatabase() noexcept;
+
+    // Snapshot of the airspaces overlay telemetry (visible count from
+    // the last frame + total loaded count). Safe to call any time.
+    AirspacesState airspacesState() const noexcept;
+
 private:
     std::uint8_t  subsystemSlots_[kMaxSubsystems] = {};
     std::size_t   activeSubsystems_                = 0;
@@ -161,7 +195,8 @@ private:
 
     // PIMPL-style forward declarations keep the GL includes out of this
     // header. The .cpp owns the actual RenderContext/Renderer/VertexBuffer
-    // plus the Step 8 Camera / tile database / cache / renderer state.
+    // plus the Step 8 Camera / tile database / cache / renderer state and
+    // the Step 9 airspace store / renderer.
     struct GlState;
     GlState*      glState_ = nullptr;
 };

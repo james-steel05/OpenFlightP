@@ -5,6 +5,7 @@
 #include "geo/Camera.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -98,6 +99,72 @@ void Camera::visibleTiles(std::array<storage::TileKey, 16>& out,
             };
         }
     }
+}
+
+namespace {
+
+// Lat/lon of the top-left corner of a slippy-map tile at (x, y_slippy, z).
+// `y_slippy` is the top-down slippy y (y=0 at the north). Returns
+// (lat, lon) in North-positive degrees; callers that want South-positive
+// (the project convention) must negate `lat`.
+std::pair<double, double> tileLatLonSlippy(std::uint32_t x, std::uint32_t ySlippy,
+                                           int z) noexcept {
+    const double n = std::pow(2.0, z);
+    const double lonDeg = static_cast<double>(x) / n * 360.0 - 180.0;
+    const double latRad = std::atan(std::sinh(kPi * (1.0 - 2.0 *
+                                   static_cast<double>(ySlippy) / n)));
+    return { latRad * 180.0 / kPi, lonDeg };
+}
+
+} // namespace
+
+aviation::geometry::Bounds<double> Camera::visibleBbox() const noexcept {
+    std::array<storage::TileKey, 16> tiles{};
+    std::size_t n = 0;
+    visibleTiles(tiles, n);
+    if (n == 0) {
+        // Degenerate — return a zero-area bbox at the camera center.
+        return aviation::geometry::Bounds<double>{lat, lat, lon, lon};
+    }
+    const int z = static_cast<int>(tiles[0].z);
+    const long nTiles = static_cast<long>(std::pow(2.0, z));
+    // Initialise with the first tile's top-left corner, then walk all
+    // tiles and union their top-left + bottom-right corners.
+    //
+    // Note: the project convention (matching AirspaceStore::kSAFrame,
+    // AirspaceRenderer::kFrameMinLat) is north-positive lat/lon. The
+    // brief's comment about "negate the lat" was a red herring — the
+    // existing convention already aligns with the raw slippy inverse,
+    // so we use the math output directly. (The Camera struct's
+    // misleading "South-positive" comment is preserved to avoid
+    // touching unrelated code; the math remains correct.)
+    double minLat = 0.0, maxLat = 0.0;
+    double minLon = 0.0, maxLon = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& k = tiles[i];
+        // MBTiles y (bottom-up) -> slippy y (top-down).
+        const std::uint32_t yTop = static_cast<std::uint32_t>(nTiles - 1) - k.y;
+        // Top-left (north-west) corner lat/lon.
+        const auto [tlLat, tlLon] = tileLatLonSlippy(k.x, yTop, z);
+        // Bottom-right (south-east) corner lat/lon: same tile, y+1, x+1.
+        const auto [brLat, brLon] = tileLatLonSlippy(
+            static_cast<std::uint32_t>(k.x + 1),
+            static_cast<std::uint32_t>(yTop + 1),
+            z);
+        if (i == 0) {
+            minLat = tlLat; maxLat = tlLat;
+            minLon = tlLon; maxLon = tlLon;
+        }
+        if (tlLat < minLat) minLat = tlLat;
+        if (brLat < minLat) minLat = brLat;
+        if (tlLat > maxLat) maxLat = tlLat;
+        if (brLat > maxLat) maxLat = brLat;
+        if (tlLon < minLon) minLon = tlLon;
+        if (brLon < minLon) minLon = brLon;
+        if (tlLon > maxLon) maxLon = tlLon;
+        if (brLon > maxLon) maxLon = brLon;
+    }
+    return aviation::geometry::Bounds<double>{minLat, maxLat, minLon, maxLon};
 }
 
 } // namespace aviation::geo

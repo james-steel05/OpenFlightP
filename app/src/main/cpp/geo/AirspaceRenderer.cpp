@@ -19,9 +19,12 @@
 
 #include "geo/AirspaceRenderer.hpp"
 
+#include "geometry/Quadtree.hpp"
+
 #include <cstddef>
 #include <cstdio>
 #include <algorithm>
+#include <cstdint>
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <GLES3/gl3.h>
@@ -100,25 +103,50 @@ void AirspaceRenderer::attach(AirspaceStore* store) noexcept {
     store_ = store;
 }
 
-bool AirspaceRenderer::drawFrame() noexcept {
-    if (store_ == nullptr || store_->empty()) return false;
+std::uint32_t AirspaceRenderer::lastVisibleCount() const noexcept {
+    return lastVisibleCount_;
+}
+
+bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
+    if (store_ == nullptr || store_->empty()) {
+        lastVisibleCount_ = 0;
+        return false;
+    }
 
 #if defined(AVIATION_HOST_BUILD)
     // No GL on host — color mapping and visibility plumbing are
     // exercised by the test; the actual draw path runs on device.
+    // Still run the bbox query so host-side callers (e.g. tests) can
+    // inspect lastVisibleCount_ via the accessor.
+    {
+        const aviation::geometry::Bounds<double> bbox = camera.visibleBbox();
+        ids_.clear();
+        store_->visibleIds(bbox, ids_);
+        if (ids_.size() > AirspaceStore::kMaxVisibleIds) {
+            ids_.resize(AirspaceStore::kMaxVisibleIds);
+        }
+        lastVisibleCount_ = static_cast<std::uint32_t>(ids_.size());
+    }
+    (void)camera;
     return false;
 #else
-    if (!ensureGlBuffers()) return false;
+    if (!ensureGlBuffers()) {
+        lastVisibleCount_ = 0;
+        return false;
+    }
 
-    // The query range is the full Quadtree frame. The Store's visibleIds
-    // caps the result at kMaxVisibleIds (64) so the per-frame draw loop
-    // is bounded regardless of the dataset. (Task 6 will narrow the
-    // range to `Camera::visibleBbox()` once that helper lands.)
+    // Step 9 / Task 4: query against the camera's visibleBbox() so we
+    // don't ask "is this airspace visible?" for every airspace in the
+    // dataset on every frame. The Store's visibleIds() caps the result
+    // at kMaxVisibleIds (64) so the per-frame draw loop is bounded
+    // regardless of the dataset or camera position.
     ids_.clear();
-    store_->visibleIds(aviation::geometry::kSAFrame, ids_);
+    const aviation::geometry::Bounds<double> bbox = camera.visibleBbox();
+    store_->visibleIds(bbox, ids_);
     if (ids_.size() > AirspaceStore::kMaxVisibleIds) {
         ids_.resize(AirspaceStore::kMaxVisibleIds);
     }
+    lastVisibleCount_ = static_cast<std::uint32_t>(ids_.size());
     if (ids_.empty()) return true;
 
     // Resolve the attribute locations once per frame (they're constants

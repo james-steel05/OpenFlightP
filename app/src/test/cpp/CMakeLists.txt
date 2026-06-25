@@ -253,3 +253,8 @@ add_test(NAME airspace_quadtree_filter_test COMMAND airspace_quadtree_filter_tes
 add_executable(airspace_color_test airspace_color_test.cpp)
 target_link_libraries(airspace_color_test PRIVATE aviation_host)
 add_test(NAME airspace_color_test COMMAND airspace_color_test)
+
+# Step 9 / Task 4 — visibleBbox() bounds check for Camera.
+add_executable(camera_visible_bbox_test camera_visible_bbox_test.cpp)
+target_link_libraries(camera_visible_bbox_test PRIVATE aviation_host)
+add_test(NAME camera_visible_bbox_test COMMAND camera_visible_bbox_test)

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "geometry/Quadtree.hpp"
 #include "storage/TileTypes.hpp"
 
 namespace aviation::geo {
@@ -48,6 +49,19 @@ struct Camera {
     // populated (1..16). The Y-axis flip for MBTiles is applied here.
     void visibleTiles(std::array<storage::TileKey, 16>& out,
                       std::size_t& n) const noexcept;
+
+    // Returns the lat/lon bounding box of the visible viewport at integer
+    // zoom floor(zoom). Bounds the Quadtree query so we don't ask "is this
+    // airspace visible?" for every airspace in the dataset on every frame.
+    //
+    // Pre-condition: visibleTiles() has been called and `tiles[0..n-1]` is
+    // the current visible tile set. The bbox is the union of the lat/lon
+    // corners of those tiles.
+    //
+    // Note: Y-flip is handled inside `tileLatLon` — this method does not
+    // apply it. (Step 8 decision: Y-flip is applied at the worldCoords <->
+    // tile grid boundary, not at the lat/lon boundary.)
+    aviation::geometry::Bounds<double> visibleBbox() const noexcept;
 };
 
 inline constexpr double kMinZoom = 5.0;
