@@ -13,8 +13,9 @@
 // and MBTiles tile_row (bottom-up) is applied inside `visibleTiles`
 // so callers never see it.
 //
-// Project coordinate convention: South-positive latitude, East-positive
-// longitude. The default values place the camera on FAGC.
+// Project coordinate convention: north-positive latitude, East-positive
+// longitude (matches `geometry::kSAFrame{-35, -22, 16, 33}` and the
+// slippy inverse projection). The default values place the camera on FAGC.
 
 #pragma once
 
@@ -28,7 +29,7 @@
 namespace aviation::geo {
 
 struct Camera {
-    double         lat   = -26.1392;   // FAGC, South-positive
+    double         lat   = -26.1392;   // FAGC, north-positive (matches kSAFrame)
     double         lon   =  28.2460;
     double         zoom  = 11.0;
     std::uint32_t  width = 0;

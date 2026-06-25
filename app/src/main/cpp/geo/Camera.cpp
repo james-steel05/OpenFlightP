@@ -16,6 +16,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 // Slippy-map: world coords in [0, 1] at integer zoom z.
 // x in [0, 1] left-to-right; y in [0, 1] top-to-bottom (north at y=0).
+// North-positive lat/lon (matches `geometry::kSAFrame{-35, -22, 16, 33}`).
 std::pair<double, double> slippy(double lat, double lon, int z) noexcept {
     const double latRad = lat * kPi / 180.0;
     const double n      = std::pow(2.0, z);
@@ -135,9 +136,7 @@ aviation::geometry::Bounds<double> Camera::visibleBbox() const noexcept {
     // AirspaceRenderer::kFrameMinLat) is north-positive lat/lon. The
     // brief's comment about "negate the lat" was a red herring — the
     // existing convention already aligns with the raw slippy inverse,
-    // so we use the math output directly. (The Camera struct's
-    // misleading "South-positive" comment is preserved to avoid
-    // touching unrelated code; the math remains correct.)
+    // so we use the math output directly.
     double minLat = 0.0, maxLat = 0.0;
     double minLon = 0.0, maxLon = 0.0;
     for (std::size_t i = 0; i < n; ++i) {
