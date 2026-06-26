@@ -1515,7 +1515,7 @@ git commit -m "docs(plan): Step 10 completion section"
 - `8a36f76` — feat(core): Engine obstacles overlay dispatch
 - `39827a5` — feat(jni): expose nativeOpenObstaclesDatabase/Close/State
 - `96a2858` — fix(geo): remove duplicate Rgba8 declaration in ObstacleStore.hpp
-- `e0cad50` — docs(plan): Step 10 completion section
+- `1f6be8c` — docs(plan): Step 10 completion section
 
 **Final verification:**
 - Host tests: `100% tests passed, 0 tests failed out of 19`
