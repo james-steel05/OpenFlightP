@@ -1,0 +1,57 @@
+// ObstacleLabelAtlas.hpp — pre-baked 16x16 ASCII glyph atlas (Step 10)
+//
+// Satisfies: requirements_spec.md §3.1 (Pre-allocation Strategy)
+//
+// Provides a fixed glyph atlas (40 glyphs: 0-9 + A-Z + _ - . space)
+// used by ObstacleRenderer to draw CAA-ID labels above each obstacle
+// dot at zoom >= 11. The atlas is uploaded as a single 256x256 RGBA
+// texture on init() (NDK only). On host, init() is a no-op and the
+// host test exercises only the pure-logic half (glyphIndex + constants).
+//
+// 40 glyphs * 16 px * 16 px * 4 bytes = 40 KB raw; packed into a
+// 256x256 texture = 256 KB VRAM.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace aviation::geo {
+
+class ObstacleLabelAtlas {
+public:
+    // 0-9 (10) + A-Z (26) + _ - . space (4) = 40 glyphs.
+    static constexpr std::size_t kNumGlyphs     = 40;
+    static constexpr std::size_t kGlyphSizePx   = 16;
+    static constexpr std::size_t kAtlasSizePx   = 256;   // 16x16 grid of glyphs
+    static constexpr std::size_t kMaxLabelChars = 24;
+
+    ObstacleLabelAtlas() noexcept = default;
+    ~ObstacleLabelAtlas() noexcept = default;
+
+    ObstacleLabelAtlas(const ObstacleLabelAtlas&)            = delete;
+    ObstacleLabelAtlas& operator=(const ObstacleLabelAtlas&) = delete;
+
+    // Returns the glyph index (0..kNumGlyphs-1) for the given ASCII
+    // character. Case-insensitive. Unknown / non-printable returns 0
+    // (the placeholder "dot" glyph). Pure function; host-buildable.
+    static std::uint8_t glyphIndex(char c) noexcept;
+
+    // Returns true once init() has succeeded. Always false on host.
+    bool isReady() const noexcept { return ready_; }
+
+    // NDK only: build the atlas texture. Returns true on success.
+    // On host: returns false (no GL).
+    bool init() noexcept;
+
+private:
+#if !defined(AVIATION_HOST_BUILD)
+    std::uint32_t textureId_  = 0;
+    std::uint32_t programId_  = 0;
+    std::int32_t  colorLoc_   = -2; // -2 = "not yet resolved"; -1 = "not present"
+    std::int32_t  samplerLoc_ = -2;
+#endif
+    bool ready_ = false;
+};
+
+} // namespace aviation::geo

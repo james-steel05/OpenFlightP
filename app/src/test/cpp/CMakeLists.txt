@@ -58,6 +58,9 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
     # Step 10 / Task 2 — ObstacleStore consumes the existing parser/ObstacleParser.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/ObstacleParser.cpp"
+    # Step 10 / Task 3 — ObstacleLabelAtlas pure-logic half (host-buildable);
+    # the GL upload is exercised on-device in Task 4.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleLabelAtlas.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
 )
@@ -273,3 +276,9 @@ add_test(NAME obstacle_bbox_test COMMAND obstacle_bbox_test)
 add_executable(obstacle_color_test obstacle_color_test.cpp)
 target_link_libraries(obstacle_color_test PRIVATE aviation_host)
 add_test(NAME obstacle_color_test COMMAND obstacle_color_test)
+
+# Step 10 / Task 3 — pure-logic half of ObstacleLabelAtlas (glyphIndex,
+# constants, isReady); GL upload is exercised on-device in Task 4.
+add_executable(obstacle_label_atlas_test obstacle_label_atlas_test.cpp)
+target_link_libraries(obstacle_label_atlas_test PRIVATE aviation_host)
+add_test(NAME obstacle_label_atlas_test COMMAND obstacle_label_atlas_test)
