@@ -24,13 +24,14 @@ import javax.microedition.khronos.opengles.GL10;
  *       {@code MainActivity.nativeResizeGl(width, height)} so the engine
  *       can update its GL viewport.</li>
  *   <li>{@code onDrawFrame} — ticks the engine
- *       ({@code MainActivity.nativeTick(16.67)}) and issues the
- *       visible-tile draw call ({@code MainActivity.nativeDrawTiles()}).</li>
+ *       ({@code MainActivity.nativeTick(16.67)}). {@code tick()} already
+ *       draws both the visible-tile map and the airspace overlay, so no
+ *       separate {@code nativeDrawTiles} call is needed here.</li>
  * </ul>
  *
- * <p>All three native methods called here exist at Java compile time
- * (the symbols are resolved at runtime via JNI). The {@code Tick} and
- * {@code DrawTiles} methods are added in Task 8.
+ * <p>The two native methods called here exist at Java compile time
+ * (the symbols are resolved at runtime via JNI). {@code Tick} is added
+ * in Task 8.
  */
 public class MapRenderer implements GLSurfaceView.Renderer {
 
@@ -69,7 +70,10 @@ public class MapRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onDrawFrame(GL10 unused) {
+        // nativeTick() drains the input queue and draws both the
+        // visible-tile map and the airspace overlay. Calling
+        // nativeDrawTiles() here as well would re-draw the tile layer
+        // on top of the airspaces, hiding the overlay.
         com.openflightp.MainActivity.nativeTick(FRAME_BUDGET_MS);
-        com.openflightp.MainActivity.nativeDrawTiles();
     }
 }
