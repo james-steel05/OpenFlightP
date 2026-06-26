@@ -25,7 +25,7 @@
 
 | Path | Responsibility | New / Modify |
 |---|---|---|
-| `app/src/main/assets/ZA-obstacles.csv` | Bundled SACAA obstacle subset (~2000 rows) | **New** |
+| `app/src/main/assets/ZA-obstacles.csv` | Bundled SACAA obstacle file (39,942 rows, ~3 MB compressed) | **New** |
 | `app/src/main/cpp/geo/ObstacleStore.{hpp,cpp}` | Parse CSV → typed records → Quadtree (delegates to existing global Quadtree); type→color map | **New** |
 | `app/src/main/cpp/geo/ObstacleLabelAtlas.{hpp,cpp}` | Pre-baked 16×16 ASCII glyph bitmap; uploads 256×256 atlas texture on `init()` | **New** |
 | `app/src/main/cpp/geo/ObstacleRenderer.{hpp,cpp}` | Per-frame `drawFrame(camera)` — zoom-adaptive cull + dots + labels; zero-alloc | **New** |
@@ -207,20 +207,24 @@ JNIEXPORT jstring JNICALL
 Java_com_openflightp_MainActivity_nativeObstaclesState(JNIEnv* env, jclass);
 ```
 
-## Color mapping (type-coded per user choice)
+## Color mapping (type-coded per user choice, case-insensitive substring matching)
 
-| Type | Fill RGBA |
-|---|---|
-| `Mast` | `(255, 80, 0, 255)` orange |
-| `Monopole` | `(255, 160, 0, 255)` amber |
-| `Tower` | `(220, 0, 220, 255)` magenta |
-| `Pole` | `(180, 180, 180, 255)` grey |
-| `Building` | `(100, 100, 100, 255)` dark grey |
-| `Antenna` | `(0, 200, 255, 255)` cyan |
-| `Chimney` | `(120, 80, 40, 255)` brown |
-| `Wind_Turbine` | `(0, 255, 100, 255)` green |
-| `Power_Line` | `(255, 255, 0, 255)` yellow |
-| Other / unknown / empty | `(255, 255, 255, 255)` white |
+Substring match is **case-insensitive** and **trailing-whitespace-tolerant** to handle the 170+ distinct SACAA type strings (e.g. `Tower (Lattice)`, `Mast / Pole`, `TREE TOWER`). The first matching key wins, in the order listed below (so `Wind Turbine` matches `wind` before `turbine`, but a `Wind Mast` would match `wind` → wind_turbine color, not mast color — that's an acceptable trade-off for ~85% coverage).
+
+| Order | Key substring | Fill RGBA |
+|---|---|---|
+| 1 | `tower` | `(220, 0, 220, 255)` magenta |
+| 2 | `monopole` | `(255, 160, 0, 255)` amber |
+| 3 | `wind` | `(0, 255, 100, 255)` green |
+| 4 | `antenna` | `(0, 200, 255, 255)` cyan |
+| 5 | `mast` | `(255, 80, 0, 255)` orange |
+| 6 | `pole` | `(180, 180, 180, 255)` grey |
+| 7 | `chimney` | `(120, 80, 40, 255)` brown |
+| 8 | `building` | `(100, 100, 100, 255)` dark grey |
+| 9 | `pylon` / `power` / `transmission` | `(255, 255, 0, 255)` yellow |
+| 10 | any other (incl. empty, "other", "tree", "crane", "solar") | `(255, 255, 255, 255)` white |
+
+Implementation note: `obstacleColor(const std::string& type)` lowercases the input, trims trailing whitespace, and walks the 10-entry ordered table checking `type.find(key) != std::string::npos`. The host test exercises the substring precedence (e.g. a type of `"Wind Mast"` returns wind_turbine color because `wind` is checked before `mast`).
 
 ## Zoom-adaptive behavior
 
@@ -234,10 +238,10 @@ Java_com_openflightp_MainActivity_nativeObstaclesState(JNIEnv* env, jclass);
 
 ## Asset: bundled obstacle CSV
 
-- **Source:** `Mil Flight Mission Planner/SOF_20260611.csv` (39,942 rows, 10.6 MB) — the official SACAA export the user provided.
-- **Slicing rule (deterministic):** filter rows where `lat ∈ [-27.0, -25.5]` AND `lon ∈ [27.5, 28.7]` (the FAGC / Johannesburg operational area), then take the first 2000 rows after sorting by `CAA_ID`. This keeps the APK contribution bounded (~150 KB) and centered on the same airspace test region Step 9 uses.
-- **Bundled path:** `app/src/main/assets/ZA-obstacles.csv` (matching Step 9's `ZA-airspaces.txt` naming convention).
+- **Source:** `Mil Flight Mission Planner/SOF_20260611.csv` (39,942 rows, 10.6 MB raw) — the official SACAA export the user provided.
+- **Bundled path:** `app/src/main/assets/ZA-obstacles.csv` — **the full 39,942-row SACAA file, byte-identical to source** (per user's "Full 39,942-row SACAA file" choice). Compressed to ~3 MB by Android's default asset compression. Matches Step 9's `ZA-airspaces.txt` byte-identical convention.
 - **Loading:** `Engine::openObstaclesDatabaseFromText(text)` calls `ObstacleStore::loadFromText(text)` which reuses the existing `parser::ObstacleParser::parseString(text)` API. Same data model as the existing `nativeLoadObstacles` (path-based) surface.
+- **YAGNI note:** the bundled CSV is for runtime use. Tests do NOT load the full file (39K rows is too slow for a host test). Tests use small synthetic CSVs (5-10 rows) per the existing `airspace_overlap_test` precedent.
 
 ## Layer draw order (per frame)
 
@@ -261,7 +265,7 @@ Obstacles on top so they're not occluded by translucent airspace fills.
 ```
 cam:   lat=-26.1392 lon=28.2460 z=11.0
 air:   airspaces: 12 visible / 316 total
-obst:  obstacles: 47 visible / 2000 total
+obst:  obstacles: 47 visible / 39942 total
 fs:    frames=N totalMs=T lastMs=L lastDtMs=D
 ```
 
@@ -270,7 +274,7 @@ fs:    frames=N totalMs=T lastMs=L lastDtMs=D
 ## Host tests (3 new, total 16 → 19)
 
 1. **`obstacle_bbox_test`** — Parse a 5-row CSV via `loadFromText()`, verify `size() == 5`, query tight bbox around each point returns exactly 1 id, query non-overlapping bbox returns empty, `empty()` flips true after `close()`.
-2. **`obstacle_color_test`** — Verify the type→color mapping for all 10 types + an unknown string returns the white default.
+2. **`obstacle_color_test`** — Verify the substring type→color mapping for all 9 priority classes (tower, monopole, wind, antenna, mast, pole, chimney, building, power/pylon) including substring precedence (`"Wind Mast"` → wind color because `wind` is checked before `mast`); verify a clean unknown string and empty string both return white.
 3. **`obstacle_label_atlas_test`** — Verify `kNumGlyphs == 40`, `kGlyphSizePx == 16`, `kAtlasSizePx == 256`; verify `glyphIndex()` returns correct offsets for digits, uppercase letters, separators; verify the empty/unknown glyph indices fall back to glyph 0.
 
 ## Verification (mirrors Steps 7/8/9)
@@ -280,7 +284,7 @@ After Task 6 (final):
 - `.\gradlew.bat :app:clean :app:assembleDebug --rerun-tasks` → expect `BUILD SUCCESSFUL`
 - `llvm-nm -D libaviation_engine.so | grep Java_com_openflightp | wc -l` → expect `33` per ABI (was `30` after Step 9)
 - Both `.so` files > 3.2 MB
-- `unzip -l app-debug.apk | grep ZA-obstacles` → expect one ~150 KB entry
+- `unzip -l app-debug.apk | grep ZA-obstacles` → expect one ~3 MB (compressed) entry
 
 ## Risks + mitigations
 
