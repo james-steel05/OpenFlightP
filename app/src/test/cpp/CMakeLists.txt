@@ -52,7 +52,12 @@ set(HOST_SOURCES
     # AVIATION_HOST_BUILD; host build exercises only the color-mapping
     # functions.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/AirspaceRenderer.cpp"
+    # Step 10 / Task 2 — ObstacleStore parses + Quadtree-indexes obstacles;
+    # host build exercises the color map + visibleIds path.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/OpenAirParser.cpp"
+    # Step 10 / Task 2 — ObstacleStore consumes the existing parser/ObstacleParser.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/ObstacleParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
 )
@@ -258,3 +263,13 @@ add_test(NAME airspace_color_test COMMAND airspace_color_test)
 add_executable(camera_visible_bbox_test camera_visible_bbox_test.cpp)
 target_link_libraries(camera_visible_bbox_test PRIVATE aviation_host)
 add_test(NAME camera_visible_bbox_test COMMAND camera_visible_bbox_test)
+
+# Step 10 / Task 2 — ObstacleStore bbox query test (5 synthetic obstacles).
+add_executable(obstacle_bbox_test obstacle_bbox_test.cpp)
+target_link_libraries(obstacle_bbox_test PRIVATE aviation_host)
+add_test(NAME obstacle_bbox_test COMMAND obstacle_bbox_test)
+
+# Step 10 / Task 2 — substring type->color mapping test.
+add_executable(obstacle_color_test obstacle_color_test.cpp)
+target_link_libraries(obstacle_color_test PRIVATE aviation_host)
+add_test(NAME obstacle_color_test COMMAND obstacle_color_test)
