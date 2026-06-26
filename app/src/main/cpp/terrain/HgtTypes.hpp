@@ -5,9 +5,11 @@
 //            .hgt files.").
 //
 // All inputs are WGS84 decimal degrees with the project convention
-// (South-positive latitude, East-positive longitude). One NASADEM tile
-// covers a 1°×1° cell with 3601×3601 samples spaced 1 arc-second apart
-// (the extra row+column is the southern/western edge of the next tile).
+// (north-positive latitude, East-positive longitude; matches
+// `geometry::kSAFrame{-35, -22, 16, 33}` and the slippy inverse
+// projection). One NASADEM tile covers a 1°×1° cell with 3601×3601
+// samples spaced 1 arc-second apart (the extra row+column is the
+// southern/western edge of the next tile).
 
 #pragma once
 
@@ -38,13 +40,15 @@ inline constexpr std::uint32_t kMaxHgtTiles  = 32;
 // A single 1°×1° NASADEM tile. Samples are stored in row-major order
 // (north → south, west → east), with row 0 at the northern edge and
 // column 0 at the western edge. The origin (southLat, westLon) gives
-// the SW corner of the tile in the project convention (South-positive
-// latitude, East-positive longitude).
+// the SW corner of the tile in the project convention (north-positive
+// latitude, East-positive longitude; matches
+// `geometry::kSAFrame{-35, -22, 16, 33}` and the slippy inverse
+// projection).
 struct HgtTile {
     // South-west corner of the tile, in degrees.
     //   southLat is the southern edge, but the project convention is
-    //   South-positive — so for tile "S28E016" the southern edge is
-    //   lat = 28, which means southLat = 28.0.  (The "south" of the
+    //   north-positive — so for tile "S28E016" the southern edge is
+    //   lat = -28, which means southLat = -28.0.  (The "south" of the
     //   tile in the file naming is 28°S = -28° in standard lat.)
     //   We store the original signed latitude so a single formula
     //   works for both hemispheres; see HgtParser::parseFile.

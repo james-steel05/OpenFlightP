@@ -231,7 +231,9 @@ public class MainActivity extends AppCompatActivity {
      * M2 / Step 5: batch-download every tile in [zMin, zMax] that intersects
      * the bounding box into a fresh .mbtiles container at outputPath.
      * Returns the number of tiles written, or a negative error code.
-     * Convention: lat is South-positive (matches OpenAir parser).
+     * Convention: lat is north-positive (matches
+     * {@code geometry::kSAFrame{-35, -22, 16, 33}} and the slippy inverse
+     * projection).
      */
     public static native int nativeDownloadRegion(
         double minLat, double minLon,
@@ -245,7 +247,9 @@ public class MainActivity extends AppCompatActivity {
     /**
      * M4 / Step 6: sample the elevation cache. Returns the bilinear-
      * interpolated ground elevation in meters, or NaN if the point is
-     * outside every loaded tile. Lat is South-positive.
+     * outside every loaded tile. Lat is north-positive (matches
+     * {@code geometry::kSAFrame{-35, -22, 16, 33}} and the slippy inverse
+     * projection).
      */
     public static native double nativeQueryElevation(double lat, double lon);
 
@@ -313,8 +317,9 @@ public class MainActivity extends AppCompatActivity {
 
     /**
      * Step 8: seed the engine's camera state. {@code lat} is
-     * South-positive (project convention). {@code zoom} is clamped
-     * to {@code [kMinZoom, kMaxZoom]}.
+     * north-positive (project convention; matches
+     * {@code geometry::kSAFrame{-35, -22, 16, 33}} and the slippy inverse
+     * projection). {@code zoom} is clamped to {@code [kMinZoom, kMaxZoom]}.
      */
     public static native void nativeSetCamera(double lat, double lon, double zoom);
 

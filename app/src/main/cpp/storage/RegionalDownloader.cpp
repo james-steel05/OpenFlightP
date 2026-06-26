@@ -207,9 +207,10 @@ int RegionalDownloader::download(NetworkFetcher& fetcher,
     std::uint32_t counter = 0;
     for (int z = zMin; z <= zMax; ++z) {
         // Compute the (x, y) range that intersects the bounding box.
-        // The project convention is South-positive latitude, so the
-        // northern edge is `maxLatDeg` and the western edge is
-        // `minLonDeg`.
+        // The project convention is north-positive latitude (matches
+        // `geometry::kSAFrame{-35, -22, 16, 33}` and the slippy inverse
+        // projection), so the northern edge is `maxLatDeg` and the
+        // western edge is `minLonDeg`.
         const auto nw = aviation::geometry::Mercator::deg2num(maxLatDeg, minLonDeg, z);
         const auto se = aviation::geometry::Mercator::deg2num(minLatDeg, maxLonDeg, z);
         const std::uint32_t xMin = std::min(nw.first,  se.first);

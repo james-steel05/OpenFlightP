@@ -5,7 +5,7 @@
 //            levels 5 through 11").
 //
 // All inputs are WGS84 decimal degrees with the project convention
-// (South-positive latitude, East-positive longitude). Conversion to
+// (north-positive latitude, East-positive longitude). Conversion to
 // Web Mercator uses EPSG:3857 formulas; the result is integer tile
 // coordinates (x, y) in the standard XYZ / Slippy Map space where
 //   x ∈ [0, 2^z - 1]

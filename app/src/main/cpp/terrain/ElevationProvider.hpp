@@ -41,9 +41,11 @@ public:
     std::size_t size() const noexcept { return tiles_.size(); }
 
     // Sample elevation in meters at (latSigned, lonSigned) with the
-    // project convention (South-positive latitude, East-positive
-    // longitude). Returns NaN if the point falls outside every
-    // loaded tile, or if all four corner samples are kHgtNoData.
+    // project convention (north-positive latitude, East-positive
+    // longitude; matches `geometry::kSAFrame{-35, -22, 16, 33}` and
+    // the slippy inverse projection). Returns NaN if the point falls
+    // outside every loaded tile, or if all four corner samples are
+    // kHgtNoData.
     double queryElevation(double latSigned, double lonSigned) const noexcept;
 
     // FIFO replacement: each slot holds the path it was loaded from

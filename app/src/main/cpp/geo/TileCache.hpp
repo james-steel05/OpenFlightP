@@ -12,9 +12,10 @@
 // GL calls are routed through `host_gl*` no-op stubs so this header
 // can be tested without an EGL/GL context.
 //
-// Project coordinate convention: South-positive latitude, East-positive
-// longitude. Tile keys are interpreted identically by Camera::visibleTiles
-// and the storage layer.
+// Project coordinate convention: north-positive latitude, East-positive
+// longitude (matches `geometry::kSAFrame{-35, -22, 16, 33}` and the
+// slippy inverse projection). Tile keys are interpreted identically by
+// Camera::visibleTiles and the storage layer.
 
 #pragma once
 
