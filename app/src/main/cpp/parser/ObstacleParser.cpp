@@ -57,8 +57,11 @@ std::vector<Obstacle> ObstacleParser::parseString(const std::string& csv) noexce
     std::vector<std::string> header;
     while (pos <= csv.size() && header.empty()) {
         const std::size_t eol = csv.find('\n', pos);
-        const std::size_t end = (eol == std::string::npos) ? csv.size() : eol;
-        line.assign(csv, pos, end - pos);
+        if (eol == std::string::npos) {
+            line.assign(csv, pos, csv.size() - pos);
+        } else {
+            line.assign(csv, pos, eol - pos);
+        }
         rtrim(line);
         pos = (eol == std::string::npos) ? csv.size() : eol + 1;
         if (line.empty()) continue;
@@ -87,10 +90,11 @@ std::vector<Obstacle> ObstacleParser::parseString(const std::string& csv) noexce
 
     while (pos <= csv.size() && out.size() < kMaxObstacles) {
         const std::size_t eol = csv.find('\n', pos);
-        const std::size_t end = (eol == std::string::npos) ? csv.size() : eol;
+        if (eol == std::string::npos) break;
+        const std::size_t end = eol;
         line.assign(csv, pos, end - pos);
         rtrim(line);
-        pos = (eol == std::string::npos) ? csv.size() : eol + 1;
+        pos = eol + 1;
         if (line.empty()) continue;
 
         std::vector<std::string> cells;
