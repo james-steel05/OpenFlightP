@@ -1505,7 +1505,7 @@ git commit -m "docs(plan): Step 10 completion section"
 
 **Status:** DONE_WITH_CONCERNS (one trivial fix surfaced at verification)
 
-**Commits (10 atomic, including 3 review fixes):**
+**Commits (11 atomic, including 3 review fixes and 1 docs self-reference update):**
 - `518b716` — feat(assets): bundle SACAA obstacle CSV (39,942 rows, 10656577 bytes)
 - `b92a83f` — feat(geo): ObstacleStore with substring type->color map
 - `7e04e46` — fix(parser): break on missing trailing newline to avoid infinite loop
@@ -1516,6 +1516,7 @@ git commit -m "docs(plan): Step 10 completion section"
 - `39827a5` — feat(jni): expose nativeOpenObstaclesDatabase/Close/State
 - `96a2858` — fix(geo): remove duplicate Rgba8 declaration in ObstacleStore.hpp
 - `1f6be8c` — docs(plan): Step 10 completion section
+- `871e4c5` — docs(plan): update docs commit SHA in Step 10 completion section
 
 **Final verification:**
 - Host tests: `100% tests passed, 0 tests failed out of 19`
