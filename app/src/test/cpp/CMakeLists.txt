@@ -61,6 +61,10 @@ set(HOST_SOURCES
     # Step 10 / Task 3 — ObstacleLabelAtlas pure-logic half (host-buildable);
     # the GL upload is exercised on-device in Task 4.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleLabelAtlas.cpp"
+    # Step 10 / Task 4 — ObstacleRenderer's GL path is gated by
+    # AVIATION_HOST_BUILD; host build exercises only the zoom-cull +
+    # cap logic (and the atlas stubs).
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
 )
