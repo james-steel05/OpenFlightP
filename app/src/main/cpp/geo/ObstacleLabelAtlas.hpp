@@ -27,7 +27,7 @@ public:
     static constexpr std::size_t kMaxLabelChars = 24;
 
     ObstacleLabelAtlas() noexcept = default;
-    ~ObstacleLabelAtlas() noexcept = default;
+    ~ObstacleLabelAtlas() noexcept; // NDK: releases the texture; host: default.
 
     ObstacleLabelAtlas(const ObstacleLabelAtlas&)            = delete;
     ObstacleLabelAtlas& operator=(const ObstacleLabelAtlas&) = delete;
@@ -41,8 +41,21 @@ public:
     bool isReady() const noexcept { return ready_; }
 
     // NDK only: build the atlas texture. Returns true on success.
-    // On host: returns false (no GL).
+    // On host: returns false (no GL). Idempotent — safe to call once
+    // at attach-time; subsequent calls are no-ops as long as the
+    // texture is still owned by this atlas (see release()).
     bool init() noexcept;
+
+    // The GL texture name (uint32_t handle) created by init(). Returns
+    // 0 on host or before init() has succeeded. The renderer binds this
+    // for label draws.
+    std::uint32_t textureId() const noexcept;
+
+#if !defined(AVIATION_HOST_BUILD)
+    // GL-thread-only. Releases the atlas texture. Safe to call when
+    // the texture has already been released (idempotent).
+    void release() noexcept;
+#endif
 
 private:
 #if !defined(AVIATION_HOST_BUILD)

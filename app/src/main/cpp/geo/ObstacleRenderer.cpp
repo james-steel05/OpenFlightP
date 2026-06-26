@@ -6,9 +6,12 @@
 // Follows the same pattern as geo::AirspaceRenderer (Step 9 / Task 3):
 // the GL body is compiled out under AVIATION_HOST_BUILD so the host
 // test can verify the zoom-cull + visible-count path without a real
-// GL context. The dot/label programs and the label atlas texture are
-// lazily compiled + linked + uploaded on the first successful frame
-// and torn down in the dtor.
+// GL context. The dot + label programs and the per-frame VBOs/VAOs
+// are lazily compiled + linked + uploaded on the first successful
+// frame and torn down in the dtor. The label atlas TEXTURE is owned
+// by the ObstacleLabelAtlas member (see ObstacleLabelAtlas::init()
+// and ::textureId()) — the renderer only reads the handle to bind
+// the sampler during label draws.
 //
 // Per-frame allocation budget: zero. The visible-id buffer is reserved
 // in the ctor; the dot program emits one quad per visible obstacle
@@ -58,8 +61,10 @@ ObstacleRenderer::~ObstacleRenderer() noexcept = default;
 void ObstacleRenderer::attach(ObstacleStore* store) noexcept {
     store_ = store;
 #if !defined(AVIATION_HOST_BUILD)
-    // Atlas texture + dot/label programs are uploaded on first drawFrame
-    // (lazy, see ensureGlResources()).
+    // Init the label atlas now (idempotent, safe to call once).
+    // The atlas owns the texture; we just bind it via textureId()
+    // during label draws.
+    atlas_.init();
 #endif
 }
 
@@ -171,9 +176,12 @@ constexpr const char* kLabelFragmentSrc =
     "}\n";
 
 // ---------------------------------------------------------------------------
-// Runtime GL state. The brief says the renderer owns the dot program, the
-// label program, and the atlas texture. All are pre-allocated / lazily
-// initialised on first frame; dtor releases them.
+// Runtime GL state. The renderer owns the dot + label programs and the
+// per-frame VBOs/VAOs. The atlas texture is owned by the ObstacleLabelAtlas
+// member (see atlas_.textureId()), so it does NOT appear here — the
+// renderer only reads the handle to bind the sampler at draw time.
+// All programs / VAOs / VBOs are pre-allocated / lazily initialised on
+// first frame; the renderer dtor releases them.
 // ---------------------------------------------------------------------------
 
 // Renderer-owned GL handles. These live in an anonymous namespace so they
@@ -205,7 +213,6 @@ struct GlHandles {
     std::int32_t  labelLocalLoc = -2;
     std::int32_t  labelUvOffLoc = -2;
 
-    std::uint32_t atlasTex   = 0;
     std::uint32_t dotVao     = 0;
     std::uint32_t dotVbo     = 0;
     std::uint32_t labelVao   = 0;
@@ -258,76 +265,22 @@ std::uint32_t compileProgram(const char* vsSrc, const char* fsSrc) noexcept {
     return prog;
 }
 
-// Build a tiny placeholder 256x256 RGBA atlas: glyph cells are filled
-// white-on-transparent for now. The full BDF-style rasterizer is
-// deferred — the immediate goal is to exercise the per-frame label
-// draw path end-to-end (per-vertex UV offset + sampler) so the
-// renderer compiles + links + uploads without errors. Subsequent tasks
-// can replace this stub bitmap with a real rasterizer.
-void buildPlaceholderAtlas(std::uint8_t* out256x256x4) noexcept {
-    // Start fully transparent.
-    std::memset(out256x256x4, 0,
-                ObstacleLabelAtlas::kAtlasSizePx *
-                ObstacleLabelAtlas::kAtlasSizePx * 4);
-    // Fill each glyph cell with a faint white outline so the user
-    // sees SOMETHING on screen. 16 px cells, 256 / 16 = 16 cells
-    // per axis.
-    for (std::uint32_t cy = 0; cy < 16; ++cy) {
-        for (std::uint32_t cx = 0; cx < 16; ++cx) {
-            const std::uint32_t x0 = cx * ObstacleLabelAtlas::kGlyphSizePx;
-            const std::uint32_t y0 = cy * ObstacleLabelAtlas::kGlyphSizePx;
-            // Outline (1-px border) so each cell is visible.
-            for (std::uint32_t py = 0;
-                 py < ObstacleLabelAtlas::kGlyphSizePx; ++py) {
-                for (std::uint32_t px = 0;
-                     px < ObstacleLabelAtlas::kGlyphSizePx; ++px) {
-                    const bool edge =
-                        (px == 0 || px == ObstacleLabelAtlas::kGlyphSizePx - 1 ||
-                         py == 0 || py == ObstacleLabelAtlas::kGlyphSizePx - 1);
-                    if (!edge) continue;
-                    const std::uint32_t idx =
-                        4 * ((y0 + py) * ObstacleLabelAtlas::kAtlasSizePx +
-                             (x0 + px));
-                    out256x256x4[idx + 0] = 255;
-                    out256x256x4[idx + 1] = 255;
-                    out256x256x4[idx + 2] = 255;
-                    out256x256x4[idx + 3] = 255;
-                }
-            }
-        }
-    }
-}
+// Build a tiny placeholder 256x256 RGBA atlas was originally here as
+// a free function (buildPlaceholderAtlas). It was moved into
+// ObstacleLabelAtlas::init() in the Step 10 / Task 4 → Task 3 hand-off
+// fix so the atlas class owns the texture (see geo/ObstacleLabelAtlas.cpp).
 
 } // namespace
 
 bool ObstacleRenderer::ensureGlResources() noexcept {
     auto& h = handles();
-    if (h.dotProg != 0u && h.labelProg != 0u && h.atlasTex != 0u &&
+    if (h.dotProg != 0u && h.labelProg != 0u &&
         h.dotVao != 0u && h.dotVbo != 0u &&
         h.labelVao != 0u && h.labelVbo != 0u) {
         return true;
     }
 
-    // (1) Atlas texture — placeholder bitmap; full rasterizer deferred.
-    if (h.atlasTex == 0u) {
-        glGenTextures(1, &h.atlasTex);
-        if (h.atlasTex == 0u) return false;
-        glBindTexture(GL_TEXTURE_2D, h.atlasTex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
-        std::uint8_t pixels[ObstacleLabelAtlas::kAtlasSizePx *
-                            ObstacleLabelAtlas::kAtlasSizePx * 4];
-        buildPlaceholderAtlas(pixels);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
-                     static_cast<GLsizei>(ObstacleLabelAtlas::kAtlasSizePx),
-                     static_cast<GLsizei>(ObstacleLabelAtlas::kAtlasSizePx),
-                     0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-        glBindTexture(GL_TEXTURE_2D, 0);
-    }
-
-    // (2) Dot program (RGBA tint uniform, no texture).
+    // (1) Dot program (RGBA tint uniform, no texture).
     if (h.dotProg == 0u) {
         h.dotProg = compileProgram(kDotVertexSrc, kDotFragmentSrc);
         if (h.dotProg == 0u) return false;
@@ -335,7 +288,7 @@ bool ObstacleRenderer::ensureGlResources() noexcept {
         h.dotPosLoc   = glGetAttribLocation(h.dotProg, "a_pos");
     }
 
-    // (3) Dot VAO + VBO. Each dot is one quad = 6 verts * 2 floats.
+    // (2) Dot VAO + VBO. Each dot is one quad = 6 verts * 2 floats.
     // We allocate enough space for ONE dot (kMaxVisibleObstacles is
     // the cap but we don't want a 12 KB VBO; we re-emit one quad per
     // dot via glBufferSubData so the VBO is just 6 * 2 floats = 48 B).
@@ -356,7 +309,7 @@ bool ObstacleRenderer::ensureGlResources() noexcept {
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-    // (4) Label program.
+    // (3) Label program.
     if (h.labelProg == 0u) {
         h.labelProg = compileProgram(kLabelVertexSrc, kLabelFragmentSrc);
         if (h.labelProg == 0u) return false;
@@ -367,7 +320,7 @@ bool ObstacleRenderer::ensureGlResources() noexcept {
         h.labelUvOffLoc   = glGetAttribLocation(h.labelProg, "a_uvoff");
     }
 
-    // (5) Label VAO + VBO. Each label character is one quad = 6 verts;
+    // (4) Label VAO + VBO. Each label character is one quad = 6 verts;
     // each vertex has (x, y) clip-space + (u_local, v_local) within the
     // glyph cell + (u0, v0) glyph origin in atlas UV. That's 6 floats
     // per vertex * 6 verts = 36 floats per glyph quad. We re-emit ONE
@@ -466,9 +419,10 @@ void ObstacleRenderer::drawLabels(const Camera& camera, std::size_t n) noexcept 
     const float pxToClipY = 2.0f / vpH;
 
     glUseProgram(h.labelProg);
-    if (h.labelAtlasLoc >= 0) {
+    const std::uint32_t atlasTex = atlas_.textureId();
+    if (h.labelAtlasLoc >= 0 && atlasTex != 0u) {
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, h.atlasTex);
+        glBindTexture(GL_TEXTURE_2D, atlasTex);
         glUniform1i(h.labelAtlasLoc, 0);
     }
     if (h.labelCellUvLoc >= 0) {
