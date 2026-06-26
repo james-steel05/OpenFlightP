@@ -147,10 +147,14 @@ bool Renderer::drawFrame(const float* verts, std::size_t count,
     glClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(program_->programId());
-    const GLint colorLoc = glGetUniformLocation(program_->programId(),
-                                                 "u_color");
-    if (colorLoc >= 0) {
-        glUniform4f(colorLoc, rgba[0], rgba[1], rgba[2], rgba[3]);
+    // u_color's location is constant for the program's lifetime. Resolve
+    // it once on first successful link and cache the handle. -1 means
+    // "uniform absent" and is cached so we don't re-query every frame.
+    if (colorLoc_ == -2) {
+        colorLoc_ = glGetUniformLocation(program_->programId(), "u_color");
+    }
+    if (colorLoc_ >= 0) {
+        glUniform4f(colorLoc_, rgba[0], rgba[1], rgba[2], rgba[3]);
     }
     glDrawArrays(GL_TRIANGLES, 0,
                  static_cast<GLsizei>(vbo_->vertexCount()));

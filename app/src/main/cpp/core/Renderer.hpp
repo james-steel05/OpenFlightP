@@ -58,6 +58,13 @@ private:
     ShaderProgram*  program_   = nullptr; // owned, deleted in dtor
     std::uint32_t   vboId_     = 0;        // GL VBO id
     std::uint32_t   vaoId_     = 0;        // GL VAO id (GLES 3.0 req)
+    // Cached uniform locations (constant for the program's lifetime).
+    // Sentinel `-2` means "not yet resolved" — first drawFrame resolves
+    // it via glGetUniformLocation; subsequent frames reuse the cached
+    // handle. After resolve, `colorLoc_` is either `>= 0` (valid) or
+    // `-1` (uniform not present in the program) — both states are
+    // cached so we don't re-query every frame.
+    std::int32_t    colorLoc_  = -2;
     char            lastError_[128] = {};
 };
 

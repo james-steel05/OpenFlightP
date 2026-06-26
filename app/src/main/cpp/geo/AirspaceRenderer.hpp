@@ -85,6 +85,13 @@ private:
     AirspaceStore* store_      = nullptr;
     std::uint32_t  fillProg_   = 0;
     std::uint32_t  outProg_    = 0;
+    // Cached uniform locations. Resolved once per program link inside
+    // `ensureGlBuffers()` — they are constant for the program's
+    // lifetime, so per-frame queries via glGetUniformLocation would be
+    // wasted work. -1 means "uniform absent in this program" and is
+    // cached so the per-frame draw loop skips the set on missing slots.
+    std::int32_t   fillColorLoc_ = -1;
+    std::int32_t   outColorLoc_  = -1;
     // Last-frame visible-id count, exposed via lastVisibleCount().
     // Updated by drawFrame() under the same single-thread that owns
     // the GL context; the engine reads it without a lock because the

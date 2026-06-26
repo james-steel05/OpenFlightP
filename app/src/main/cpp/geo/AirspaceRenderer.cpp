@@ -159,9 +159,11 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     for (std::uint32_t id : ids_) {
         const auto& rec = store_->record(id);
         const Rgba8 fill = airspaceFillColor(rec.airspace.classCode);
-        const GLint colorLoc = glGetUniformLocation(fillProg_, "u_color");
-        if (colorLoc >= 0) {
-            glUniform4f(colorLoc,
+        // fillColorLoc_ is resolved once at link time; -1 is cached and
+        // means the uniform was removed by the linker, so we skip the
+        // set entirely (the fragment shader has a fallback default).
+        if (fillColorLoc_ >= 0) {
+            glUniform4f(fillColorLoc_,
                         fill.r / 255.0f, fill.g / 255.0f,
                         fill.b / 255.0f, fill.a / 255.0f);
         }
@@ -194,9 +196,11 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     for (std::uint32_t id : ids_) {
         const auto& rec = store_->record(id);
         const Rgba8 out = airspaceOutlineColor(rec.airspace.classCode);
-        const GLint colorLoc = glGetUniformLocation(outProg_, "u_color");
-        if (colorLoc >= 0) {
-            glUniform4f(colorLoc,
+        // outColorLoc_ is resolved once at link time; -1 is cached and
+        // means the uniform was removed by the linker, so we skip the
+        // set entirely.
+        if (outColorLoc_ >= 0) {
+            glUniform4f(outColorLoc_,
                         out.r / 255.0f, out.g / 255.0f,
                         out.b / 255.0f, out.a / 255.0f);
         }
@@ -310,11 +314,16 @@ bool AirspaceRenderer::ensureGlBuffers() noexcept {
         if (!compileProgram(kFillVertexSrc, kFillFragmentSrc, fillProg_)) {
             return false;
         }
+        // Uniform location is constant for the program's lifetime —
+        // resolve once at link time and cache. -1 means "not present"
+        // and is cached so the per-frame draw loop skips the set.
+        fillColorLoc_ = glGetUniformLocation(fillProg_, "u_color");
     }
     if (outProg_ == 0u) {
         if (!compileProgram(kOutVertexSrc, kOutFragmentSrc, outProg_)) {
             return false;
         }
+        outColorLoc_ = glGetUniformLocation(outProg_, "u_color");
     }
     return true;
 }
