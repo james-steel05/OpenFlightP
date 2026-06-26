@@ -53,7 +53,7 @@ bool parseAndIndex(const std::string& text,
         const auto& a = parsed[i];
         AirspaceRecord rec;
         rec.airspace = a;
-        rec.indices  = aviation::geometry::Tessellator::trianguate(a);
+        rec.indices  = aviation::geometry::Tessellator::triangulate(a);
         rec.bbox     = computeBbox(a);
         const auto id = static_cast<std::uint32_t>(records.size());
         records.push_back(std::move(rec));

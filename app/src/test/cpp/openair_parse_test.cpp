@@ -48,7 +48,7 @@ int main() {
     CHECK(a.polygon.size() == 4, "four DP vertices captured");
     CHECK(a.ceilingM > a.floorM, "ceiling above floor");
 
-    const auto idx = Tessellator::trianguate(a);
+    const auto idx = Tessellator::triangulate(a);
     CHECK(idx.size() == 6, "test airspace triangulates to 6 indices");
 
     if (g_failures != 0) {

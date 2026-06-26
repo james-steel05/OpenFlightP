@@ -30,13 +30,13 @@ public:
     // Earcut 2.2.4 API: a single-arg template<Polygon> earcut() that
     // expects Polygon = iterable of rings, Ring = iterable of points,
     // Point = coordinate-pair container.
-    static std::vector<std::uint32_t> trianguate(
+    static std::vector<std::uint32_t> triangulate(
         const aviation::parser::Airspace& a) noexcept;
 
     // Flat (x, y) float buffer of the triangulated polygon, useful for
     // direct upload to GL_FLOAT vertex attributes. Length is
-    // 2 * trianguate(a).size() floats.
-    static std::vector<float> trianguateFlat(
+    // 2 * triangulate(a).size() floats.
+    static std::vector<float> triangulateFlat(
         const aviation::parser::Airspace& a) noexcept;
 };
 

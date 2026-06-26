@@ -22,7 +22,7 @@ using EarcutPoly  = std::vector<EarcutRing>;
 
 } // namespace
 
-std::vector<std::uint32_t> Tessellator::trianguate(
+std::vector<std::uint32_t> Tessellator::triangulate(
     const aviation::parser::Airspace& a) noexcept {
     std::vector<std::uint32_t> out;
     const std::size_t n = a.polygon.size();
@@ -40,7 +40,7 @@ std::vector<std::uint32_t> Tessellator::trianguate(
     return out;
 }
 
-std::vector<float> Tessellator::trianguateFlat(
+std::vector<float> Tessellator::triangulateFlat(
     const aviation::parser::Airspace& a) noexcept {
     std::vector<float> out;
     const std::size_t n = a.polygon.size();

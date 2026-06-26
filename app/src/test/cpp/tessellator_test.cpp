@@ -68,9 +68,9 @@ int main() {
     // (1) Square — Earcut returns 6 indices (2 triangles).
     {
         const auto a = makeSquare();
-        const auto idx = Tessellator::trianguate(a);
+        const auto idx = Tessellator::triangulate(a);
         CHECK(idx.size() == 6, "square produces 6 indices (2 triangles)");
-        const auto flat = Tessellator::trianguateFlat(a);
+        const auto flat = Tessellator::triangulateFlat(a);
         CHECK(flat.size() == 12, "square flat buffer has 12 floats");
         for (std::size_t i = 0; i < idx.size(); ++i) {
             CHECK(idx[i] < a.polygon.size(), "square index in range");
@@ -80,9 +80,9 @@ int main() {
     // (2) Concave L — Earcut returns 12 indices (4 triangles).
     {
         const auto a = makeConcave();
-        const auto idx = Tessellator::trianguate(a);
+        const auto idx = Tessellator::triangulate(a);
         CHECK(idx.size() == 12, "concave L produces 12 indices (4 triangles)");
-        const auto flat = Tessellator::trianguateFlat(a);
+        const auto flat = Tessellator::triangulateFlat(a);
         CHECK(flat.size() == 24, "concave flat buffer has 24 floats");
         for (std::size_t i = 0; i < idx.size(); ++i) {
             CHECK(idx[i] < a.polygon.size(), "concave index in range");
@@ -93,15 +93,15 @@ int main() {
     {
         Airspace a;
         a.polygon = {{0.0, 0.0}, {1.0, 1.0}};
-        const auto idx = Tessellator::trianguate(a);
+        const auto idx = Tessellator::triangulate(a);
         CHECK(idx.empty(), "two-vertex polygon returns empty");
     }
 
     // (4) Determinism — running the same input twice yields identical output.
     {
         const auto a = makeConcave();
-        const auto first  = Tessellator::trianguate(a);
-        const auto second = Tessellator::trianguate(a);
+        const auto first  = Tessellator::triangulate(a);
+        const auto second = Tessellator::triangulate(a);
         CHECK(first == second, "triangulation is deterministic across calls");
     }
 
