@@ -137,6 +137,10 @@ public class MainActivity extends AppCompatActivity {
         // cannot resolve the "/assets/" prefix).
         nativeOpenAirspacesDatabase(getAssets(), "/assets/ZA-airspaces.txt");
 
+        // Step 10: open the bundled obstacles dataset. Same AAssetManager
+        // pattern as the airspace open above.
+        nativeOpenObstaclesDatabase(getAssets(), "/assets/ZA-obstacles.csv");
+
         // Resume the GL render loop.
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onResume();
@@ -161,6 +165,10 @@ public class MainActivity extends AppCompatActivity {
         // before we close the tile database. Mirrors the onResume open order.
         nativeCloseAirspacesDatabase();
 
+        // Step 10: release the bundled obstacles source so its index is
+        // torn down before the airspaces index.
+        nativeCloseObstaclesDatabase();
+
         // Release the bundled MBTiles so its file handle is freed.
         nativeCloseTilesDatabase();
 
@@ -168,19 +176,56 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * Refresh the status overlay TextView with the live camera state
-     * and frame-stats strings. Runs on the main thread (the Handler
-     * posts to Looper.getMainLooper()).
+     * Refresh the status overlay TextView with the live camera state,
+     * airspace state, optional obstacle state, and frame-stats strings.
+     * Runs on the main thread (the Handler posts to Looper.getMainLooper()).
+     *
+     * <p>The {@code obst:} line is only emitted when the obstacles
+     * overlay actually has data loaded ({@code M total > 0}). When the
+     * asset was never opened (or the engine reports zero obstacles),
+     * the line is removed from the overlay so the status text stays at
+     * the previous 3-line layout.
      */
     private void refreshStatusOverlay() {
         if (binding == null || binding.statusOverlay == null) return;
         final String cam      = nativeCameraState();
         final String air      = nativeAirspacesState();
+        final String obst     = nativeObstaclesState();
         final String stats    = nativeFrameStats();
+        final boolean showObst = obstaclesLineVisible(obst);
         binding.statusOverlay.setText(
             "cam: "    + cam   + "\n" +
             "air: "    + air   + "\n" +
+            (showObst ? "obst: " + obst + "\n" : "") +
             "fs: "     + stats);
+    }
+
+    /**
+     * Decide whether the {@code obst:} status line should be rendered.
+     * The line is shown only when the obstacle overlay has at least one
+     * obstacle loaded. The native side returns
+     * {@code "obstacles: N visible / M total"} on success or
+     * {@code "engine-not-ready"} before GL init — both are inspected
+     * here so the overlay collapses back to its 3-line layout until the
+     * obstacle asset is loaded.
+     */
+    private static boolean obstaclesLineVisible(String obst) {
+        if (obst == null) return false;
+        final int slash = obst.lastIndexOf('/');
+        if (slash < 0 || slash + 1 >= obst.length()) return false;
+        // Skip the "total" word, then trim whitespace to land on the
+        // numeric portion. Anything non-numeric (e.g. "engine-not-ready")
+        // is treated as "do not show".
+        int i = slash + 1;
+        while (i < obst.length() && obst.charAt(i) == ' ') i++;
+        final int start = i;
+        while (i < obst.length() && Character.isDigit(obst.charAt(i))) i++;
+        if (i == start) return false;
+        try {
+            return Integer.parseInt(obst.substring(start, i)) > 0;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 
     /**
@@ -314,6 +359,29 @@ public class MainActivity extends AppCompatActivity {
      * if the engine has not been initialized).
      */
     public static native String nativeAirspacesState();
+
+    /**
+     * Step 10: open the bundled SACAA obstacle CSV as the engine's
+     * obstacles overlay source. Returns true on success. Called from
+     * onResume after {@link #nativeOpenAirspacesDatabase(AssetManager, String)}.
+     *
+     * <p>Same AAssetManager pattern as {@code nativeOpenAirspacesDatabase}:
+     * the C++ side extracts the asset bytes via
+     * {@code AAssetManager_fromJava} + {@code AAssetManager_open} (because
+     * {@code std::ifstream} cannot resolve the {@code /assets/} prefix).
+     */
+    public static native boolean nativeOpenObstaclesDatabase(
+        AssetManager assetManager, String path);
+
+    /** Step 10: close the open obstacle overlay source. Called from onPause. */
+    public static native void nativeCloseObstaclesDatabase();
+
+    /**
+     * Step 10: telemetry string of the form
+     *   "obstacles: N visible / M total"
+     * or "engine-not-ready" if the engine has not been initialised.
+     */
+    public static native String nativeObstaclesState();
 
     /**
      * Step 8: seed the engine's camera state. {@code lat} is
