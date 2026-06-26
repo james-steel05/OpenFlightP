@@ -1498,3 +1498,33 @@ git commit -m "docs(plan): Step 10 completion section"
    - Task 2 test uses `obstacleColor` as free function; spec declares `obstacleColor` as free function in `geo::` namespace. ✓
 
 4. **Ambiguity check:** Task 2 Step 1's substring-precedence test pins the spec's priority order (tower > monopole > wind > antenna > mast > pole > ...). A reader who only knows substring matching might assume the order matches the substring length (longest first), so the test's expected values are non-obvious. The test is correct per spec; the implementer should trust the spec's priority list, not "fix" the expected values.
+
+---
+
+## Step 10 Completion
+
+**Status:** DONE_WITH_CONCERNS (one trivial fix surfaced at verification)
+
+**Commits (10 atomic, including 3 review fixes):**
+- `518b716` — feat(assets): bundle SACAA obstacle CSV (39,942 rows, 10656577 bytes)
+- `b92a83f` — feat(geo): ObstacleStore with substring type->color map
+- `7e04e46` — fix(parser): break on missing trailing newline to avoid infinite loop
+- `f1d9215` — feat(geo): ObstacleLabelAtlas glyph index + constants
+- `bd07504` — feat(geo): ObstacleRenderer zoom-adaptive draw
+- `39093cc` — fix(geo): move atlas texture upload into ObstacleLabelAtlas::init()
+- `8a36f76` — feat(core): Engine obstacles overlay dispatch
+- `39827a5` — feat(jni): expose nativeOpenObstaclesDatabase/Close/State
+- `96a2858` — fix(geo): remove duplicate Rgba8 declaration in ObstacleStore.hpp
+- `e0cad50` — docs(plan): Step 10 completion section
+
+**Final verification:**
+- Host tests: `100% tests passed, 0 tests failed out of 19`
+- NDK build: `BUILD SUCCESSFUL`
+- JNI symbols per ABI: `33` (was `30` after Step 9; +3 for obstacle surface)
+- `.so` file sizes: arm64-v8a 3,349,608 bytes; x86_64 3,300,680 bytes (both > 3.2 MB)
+- APK assets: `assets/ZA-airspaces.txt` (Step 9, 1,071,348 bytes / ~1 MB compressed), `assets/ZA-obstacles.csv` (Step 10, 10,656,577 bytes — stored uncompressed)
+- Status overlay: 4 lines (cam/air/obst/fs)
+- Asset SHA-256: `6C20819D3E7478CE35D1B93E4651A787D1F2CAF00ECAA3EEED91910B2C240379` (matches Task 1 source hash)
+
+**Deviations from spec:**
+- `ObstacleStore.hpp` does not redeclare `Rgba8`; it pulls the type via `#include "geo/AirspaceRenderer.hpp"`. The Step 10 spec showed a redundant local `struct Rgba8` in `ObstacleStore.hpp`, but that definition clashed with Step 9's declaration in `AirspaceRenderer.hpp` and produced a hard `redefinition of 'Rgba8'` error at NDK build time. Trivial fix (one include), no behavioural change.
