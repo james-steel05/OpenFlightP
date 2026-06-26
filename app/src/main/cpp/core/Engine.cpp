@@ -285,10 +285,13 @@ bool Engine::drawTestTriangle() noexcept {
     return true;
 }
 
-// This method is preserved for explicit one-shot draw invocations from
-// native code, but the render loop uses tick() which calls the
-// renderers directly. If you intend to draw on every frame, use tick()
-// — drawTiles() will not pick up airspaces drawn via tick().
+// Wired (nativeDrawTiles exists in native-lib.cpp) but no longer
+// called from production Java — MapRenderer.onDrawFrame() relies on
+// tick() alone, which draws both the visible-tile map AND the airspace
+// overlay in the correct order. Kept as an escape hatch for one-shot
+// explicit redraws (e.g. a debug screen that wants only tiles without
+// the overlay). NOTE: drawTiles() only draws the tile layer; airspaces
+// drawn by a prior tick() will not be re-emitted on top.
 bool Engine::drawTiles() noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (!isGlReady()) return false;

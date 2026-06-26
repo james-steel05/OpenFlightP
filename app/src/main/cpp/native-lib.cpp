@@ -24,14 +24,19 @@
 //
 // Step 8 completes the visible-tile-map surface: nativeInitGl now
 // accepts a Java Surface jobject (extracted via ANativeWindow_fromSurface);
-// nativeTick + nativeDrawTiles drive the engine per frame;
+// nativeTick drives the engine per frame (it draws both the visible-tile
+// map AND the airspace overlay in the correct order);
 // nativeSetCamera / nativeEnqueueScroll / nativeEnqueueScale feed
 // gesture state into the engine from the UI thread; nativeCameraState
 // returns the live camera snapshot for the status overlay;
 // nativeOpenTilesDatabase / nativeCloseTilesDatabase open and close
-// the bundled MBTiles. nativeDrawTestTriangle (Step 7) was removed in
-// Step 8 — the Engine::drawTestTriangle() method is preserved for
-// host tests, but the JNI wrapper has no Java caller.
+// the bundled MBTiles. nativeDrawTiles is wired as an escape hatch
+// but is no longer called from production Java — MapRenderer relies
+// on nativeTick alone to avoid an overdraw that would re-paint the
+// tile layer on top of the airspace overlay. nativeDrawTestTriangle
+// (Step 7) was removed in Step 8 — the Engine::drawTestTriangle()
+// method is preserved for host tests, but the JNI wrapper has no
+// Java caller.
 
 #include <jni.h>
 #include <GLES3/gl3.h>
@@ -283,7 +288,7 @@ Java_com_openflightp_MainActivity_nativeTriangulateAirspace(
     }
     const auto& a = g_airspaces[static_cast<std::size_t>(index)];
     const std::vector<float> flat =
-        aviation::geometry::Tessellator::trianguateFlat(a);
+        aviation::geometry::Tessellator::triangulateFlat(a);
     jfloatArray arr = env->NewFloatArray(static_cast<jsize>(flat.size()));
     if (arr == nullptr) return nullptr;
     if (!flat.empty()) {
@@ -299,9 +304,11 @@ Java_com_openflightp_MainActivity_nativeTriangulateAirspace(
 
 // Batch download every tile in [zMin, zMax] that intersects the
 // bounding box (minLat, minLon, maxLat, maxLon) — note argument order
-// matches the project convention of South-positive latitude — into
-// a fresh MBTiles container at `outputPath`. Returns the number of
-// tiles successfully written (>= 0), or a negative error code:
+// matches the project convention of north-positive latitude (matches
+// `geometry::kSAFrame{-35, -22, 16, 33}` and the slippy inverse
+// projection) — into a fresh MBTiles container at `outputPath`.
+// Returns the number of tiles successfully written (>= 0), or a
+// negative error code:
 //   -1 — file / schema setup failed
 //   -3 — HttpClient not attached (call nativeSetHttpClient first)
 JNIEXPORT jint JNICALL
@@ -348,10 +355,11 @@ Java_com_openflightp_MainActivity_nativeLoadHgt(JNIEnv* env, jclass,
 }
 
 // Sample the elevation cache at (lat, lon) in the project convention
-// (South-positive latitude, East-positive longitude). Returns the
-// bilinear-interpolated ground elevation in meters, or NaN if the
-// point falls outside every loaded tile, or all four surrounding
-// samples are voids.
+// (north-positive latitude, East-positive longitude; matches
+// `geometry::kSAFrame{-35, -22, 16, 33}` and the slippy inverse
+// projection). Returns the bilinear-interpolated ground elevation in
+// meters, or NaN if the point falls outside every loaded tile, or
+// all four surrounding samples are voids.
 JNIEXPORT jdouble JNICALL
 Java_com_openflightp_MainActivity_nativeQueryElevation(JNIEnv*, jclass,
                                                        jdouble lat, jdouble lon) {
@@ -447,11 +455,12 @@ Java_com_openflightp_MainActivity_nativeDrawTiles(JNIEnv*, jclass) {
     return g_engine.drawTiles() ? JNI_TRUE : JNI_FALSE;
 }
 
-// Replace the engine's camera state. `lat` is South-positive
-// (project convention). `zoom` is clamped to [kMinZoom, kMaxZoom]
-// by the engine. Caches the zoom in `g_currentZoom` so the UI
-// thread's `nativeEnqueueScroll` can compute the pixel-to-degree
-// ratio without crossing the GL thread.
+// Replace the engine's camera state. `lat` is north-positive
+// (project convention; matches `geometry::kSAFrame{-35, -22, 16, 33}`
+// and the slippy inverse projection). `zoom` is clamped to
+// [kMinZoom, kMaxZoom] by the engine. Caches the zoom in
+// `g_currentZoom` so the UI thread's `nativeEnqueueScroll` can
+// compute the pixel-to-degree ratio without crossing the GL thread.
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeSetCamera(JNIEnv*, jclass,
                                                   jdouble lat, jdouble lon,
