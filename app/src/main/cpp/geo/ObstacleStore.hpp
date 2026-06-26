@@ -17,12 +17,15 @@
 #include <string>
 #include <vector>
 
+#include "geo/AirspaceRenderer.hpp" // provides aviation::geo::Rgba8
 #include "geometry/Quadtree.hpp"
 #include "parser/ObstacleTypes.hpp"
 
 namespace aviation::geo {
 
-struct Rgba8 { std::uint8_t r, g, b, a; };
+// Rgba8 is declared in geo/AirspaceRenderer.hpp (shared within
+// aviation::geo). Do NOT redeclare it here — a duplicate definition
+// in the same namespace causes an NDK build error.
 
 // Map a SACAA obstacle type string to a type-coded RGBA color.
 // Case-insensitive substring match in priority order; the FIRST
