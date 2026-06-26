@@ -1,16 +1,17 @@
 // Engine.cpp — Aviation Navigation Engine core façade implementation
-//              (M5 / Step 7, Step 8, Step 9)
+//              (M5 / Step 7, Step 8, Step 9, Step 10)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
 //            requirements_spec.md §3.2 (Requirements Traceability)
 //
 // The Step 8 visible-tile-map surface (camera, input queue, bundled
-// MBTiles, drawTiles) and the Step 9 airspaces overlay surface are
-// both gated by AVIATION_HOST_BUILD so the host test harness doesn't
-// pull in storage/ geo dependencies. The host path satisfies Step 7's
-// deterministic-tick contract identically; the new Step 8 / Step 9
-// methods become no-ops on host (returning false / default).
+// MBTiles, drawTiles), the Step 9 airspaces overlay surface, and the
+// Step 10 obstacles overlay surface are all gated by AVIATION_HOST_BUILD
+// so the host test harness doesn't pull in storage/ geo dependencies.
+// The host path satisfies Step 7's deterministic-tick contract
+// identically; the new Step 8 / Step 9 / Step 10 methods become no-ops
+// on host (returning false / default).
 
 #include "core/Engine.hpp"
 
@@ -34,6 +35,8 @@
 #include "geo/AirspaceRenderer.hpp"
 #include "geo/AirspaceStore.hpp"
 #include "geo/Camera.hpp"
+#include "geo/ObstacleRenderer.hpp"
+#include "geo/ObstacleStore.hpp"
 #include "geo/PngDecoder.hpp"
 #include "geo/TileCache.hpp"
 #include "geo/TileRenderer.hpp"
@@ -78,6 +81,15 @@ struct Engine::GlState {
     aviation::geo::AirspaceStore         airspaceStore_{};
     aviation::geo::AirspaceRenderer      airspaceRenderer_{};
     std::atomic<std::uint32_t>           visibleAirspaces_{0};
+
+    // Step 10 — obstacles overlay state. The store parses + Quadtree-
+    // indexes the SACAA CSV; the renderer queries the visible-bbox set
+    // per frame and emits one dot per visible obstacle + (at zoom >= 11)
+    // one label per visible obstacle. `visibleObstacles_` is updated
+    // by `tick` so the JNI status overlay can read it without locking.
+    aviation::geo::ObstacleStore         obstacleStore_{};
+    aviation::geo::ObstacleRenderer      obstacleRenderer_{};
+    std::atomic<std::uint32_t>           visibleObstacles_{0};
 
     // Bounded input queue (kMaxInputEvents). Producer = JNI layer
     // (UI thread); consumer = `tick` (GL thread). A mutex serialises
@@ -233,9 +245,9 @@ bool Engine::tick(double dtMs) noexcept {
     }
 
     // Per-frame draw dispatch: tile map first, then the airspace
-    // overlay on top. Snapshot the camera once under the lock so the
-    // two draws see a consistent (lat, lon, zoom) and the bbox query
-    // matches the visible-tile set.
+    // overlay, then the obstacles overlay. Snapshot the camera once
+    // under the lock so the three draws see a consistent (lat, lon,
+    // zoom) and the bbox queries match the visible-tile set.
     aviation::geo::Camera snap;
     {
         std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
@@ -254,6 +266,18 @@ bool Engine::tick(double dtMs) noexcept {
             glState_->airspaceRenderer_.lastVisibleCount());
     } else {
         glState_->visibleAirspaces_.store(0);
+    }
+    // The obstacle overlay must run LAST so the dots + labels land on
+    // top of the airspaces (which themselves overlay the tile map).
+    // The renderer queries the store via its own visibleIds(cameraBbox)
+    // and exposes the count via `lastVisibleCount()` so we don't
+    // re-run the Quadtree query here.
+    if (!glState_->obstacleStore_.empty()) {
+        glState_->obstacleRenderer_.drawFrame(snap);
+        glState_->visibleObstacles_.store(
+            glState_->obstacleRenderer_.lastVisibleCount());
+    } else {
+        glState_->visibleObstacles_.store(0);
     }
 #endif
 
@@ -455,6 +479,47 @@ AirspacesState Engine::airspacesState() const noexcept {
     if (glState_ == nullptr) return out;
     out.visible = glState_->visibleAirspaces_.load();
     out.total   = static_cast<std::uint32_t>(glState_->airspaceStore_.size());
+#endif
+    return out;
+}
+
+// -----------------------------------------------------------------------
+// Step 10 — obstacles overlay surface
+// -----------------------------------------------------------------------
+
+bool Engine::openObstaclesDatabaseFromText(const std::string& text) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (!glState_->obstacleStore_.loadFromText(text)) return false;
+    // Wire the renderer against the engine's private store. The renderer
+    // does NOT own the store — when closeObstaclesDatabase() runs we
+    // detach and call obstacleStore_.close() ourselves.
+    glState_->obstacleRenderer_.attach(&glState_->obstacleStore_);
+    // Reset the visible counter — the new dataset may have a different
+    // total/visible count than the previous one.
+    glState_->visibleObstacles_.store(0);
+    return true;
+#else
+    (void)text;
+    return false;
+#endif
+}
+
+void Engine::closeObstaclesDatabase() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->obstacleRenderer_.attach(nullptr);
+    glState_->obstacleStore_.close();
+    glState_->visibleObstacles_.store(0);
+#endif
+}
+
+ObstaclesState Engine::obstaclesState() const noexcept {
+    ObstaclesState out{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return out;
+    out.visible = glState_->visibleObstacles_.load();
+    out.total   = static_cast<std::uint32_t>(glState_->obstacleStore_.size());
 #endif
     return out;
 }

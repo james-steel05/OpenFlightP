@@ -1,5 +1,5 @@
 // Engine.hpp — Aviation Navigation Engine core façade
-//              (M5 / Step 7, Step 8, Step 9)
+//              (M5 / Step 7, Step 8, Step 9, Step 10)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
@@ -22,6 +22,14 @@
 // surface mirrors the tile-DB API; `tick(dtMs)` now drives both
 // `drawTiles()` and `airspaceRenderer_.drawFrame()` so the per-frame
 // overlay is composited atomically after the tile draw.
+//
+// Step 10 overlays SACAA obstacles (dots + labels at zoom >= 11) on
+// top of the airspaces so they aren't occluded by the translucent
+// airspace fills. The `openObstaclesDatabaseFromText` /
+// `closeObstaclesDatabase` / `obstaclesState` surface mirrors the
+// Step 9 airspaces API; `tick(dtMs)` now drives `drawTiles()`,
+// `airspaceRenderer_.drawFrame()`, and `obstacleRenderer_.drawFrame()`
+// in that order so each layer lands above the one below it.
 
 #pragma once
 
@@ -80,6 +88,14 @@ struct CameraState {
 // the last `tick(dtMs)`; `total` is the total loaded count. Exposed
 // to the JNI layer for the status overlay.
 struct AirspacesState {
+    std::uint32_t visible = 0;
+    std::uint32_t total   = 0;
+};
+
+// Step 10 — obstacle overlay telemetry. Mirror of AirspacesState; the
+// counter is published by tick() so the JNI status overlay can read
+// it without locking.
+struct ObstaclesState {
     std::uint32_t visible = 0;
     std::uint32_t total   = 0;
 };
@@ -201,6 +217,29 @@ public:
     // the last frame + total loaded count). Safe to call any time.
     AirspacesState airspacesState() const noexcept;
 
+    // -------------------------------------------------------------------
+    // Step 10 — obstacles overlay surface
+    // -------------------------------------------------------------------
+
+    // Open an in-memory SACAA CSV payload as the obstacle source. Wires
+    // the engine's private `obstacleStore_` and attaches it to the
+    // ObstacleRenderer; the next `tick(dtMs)` will draw the overlay on
+    // top of the airspaces. Returns false if the text cannot be parsed.
+    //
+    // Mirrors `openAirspacesDatabaseFromText`: the bundled-APK path
+    // uses AAssetManager to extract the CSV bytes on the Java side and
+    // hand them to the engine here (bypassing std::ifstream, which
+    // cannot open Android assets).
+    bool openObstaclesDatabaseFromText(const std::string& text) noexcept;
+
+    // Close the bundled obstacle source. Safe to call when the database
+    // was never opened.
+    void closeObstaclesDatabase() noexcept;
+
+    // Snapshot of the obstacles overlay telemetry (visible count from
+    // the last frame + total loaded count). Safe to call any time.
+    ObstaclesState obstaclesState() const noexcept;
+
 private:
     std::uint8_t  subsystemSlots_[kMaxSubsystems] = {};
     std::size_t   activeSubsystems_                = 0;
@@ -208,8 +247,9 @@ private:
 
     // PIMPL-style forward declarations keep the GL includes out of this
     // header. The .cpp owns the actual RenderContext/Renderer/VertexBuffer
-    // plus the Step 8 Camera / tile database / cache / renderer state and
-    // the Step 9 airspace store / renderer.
+    // plus the Step 8 Camera / tile database / cache / renderer state,
+    // the Step 9 airspace store / renderer, and the Step 10 obstacle
+    // store / renderer.
     struct GlState;
     GlState*      glState_ = nullptr;
 };
