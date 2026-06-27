@@ -85,7 +85,11 @@ std::size_t TerrainMesh::build(const geo::Camera& cam,
                 const double lon = west +
                     (static_cast<double>(c) /
                      static_cast<double>(density - 1));
-                const double elev = prov.queryElevation(lat, lon);
+                // Step 11 / C2: nearest-neighbour sample on the
+                // pre-baked 128×128 downsample. O(1) per vertex
+                // regardless of source-grid density — keeps zoom-13
+                // frame budget at ~1 ms instead of ~200 ms.
+                const double elev = prov.queryElevationFromDownsampled(lat, lon);
                 Vertex& v = verts_[nVerts_++];
                 v.clipX       = clipX(lon);
                 v.clipY       = clipY(lat);

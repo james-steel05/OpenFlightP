@@ -281,7 +281,11 @@ bool Engine::tick(double dtMs) noexcept {
     // Terrain is "below" airspace fills but "above" tiles. Translucent
     // airspaces (alpha 64/255) let terrain color through. The
     // TerrainRenderer queries ElevationProvider::visibleTileKeys and
-    // builds the mesh in-place from the pre-baked 128×128 downsample.
+    // samples elevation per vertex from the pre-baked 128×128
+    // downsample via nearest-neighbour lookup
+    // (ElevationProvider::queryElevationFromDownsampled — Step 11
+    // review C2) so per-frame sampling cost is O(visible_verts)
+    // regardless of the source HGT grid density.
     if (glState_->elevation_ != nullptr && !glState_->elevation_->empty()) {
         glState_->terrainRenderer_.drawFrame(snap);
         glState_->loadedTerrainTiles_.store(
