@@ -1,6 +1,11 @@
-// ElevationProvider.cpp — implementation (M4 / Step 6)
+// ElevationProvider.cpp — implementation (M4 / Step 6, Step 11)
 //
 // Satisfies: T-FR-04
+//
+// Step 11: load() now delegates to loadFromMemory() so the 128×128
+// downsample lives in one place. The 2.4 MiB heap string is allocated
+// only at startup (one-time per tile open) and is freed as soon as
+// load() returns — the render loop never allocates.
 
 #include "terrain/ElevationProvider.hpp"
 
@@ -13,6 +18,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <ios>
 #include <utility>
 
 namespace aviation::terrain {
@@ -72,9 +80,31 @@ double bilinear(const HgtTile& tile,
 } // namespace
 
 bool ElevationProvider::load(const std::string& path) noexcept {
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) return false;
+    std::string text(kHgtFileBytes, '\0');
+    f.read(text.data(), static_cast<std::streamsize>(kHgtFileBytes));
+    if (f.gcount() != static_cast<std::streamsize>(kHgtFileBytes)) {
+        return false;
+    }
+    // Strip directory components to get the basename.
+    const std::size_t sep = path.find_last_of("/\\");
+    const std::string basename = (sep == std::string::npos)
+                                   ? path
+                                   : path.substr(sep + 1);
+    return loadFromMemory(text, basename);
+}
+
+bool ElevationProvider::loadFromMemory(const std::string& text,
+                                        const std::string& filename) noexcept {
     Slot slot;
-    slot.path = path;
-    if (!HgtParser::parseFile(path, slot.tile)) return false;
+    slot.path = filename;
+    if (!HgtParser::parseBytes(filename,
+                               reinterpret_cast<const std::uint8_t*>(text.data()),
+                               text.size(),
+                               slot.tile)) {
+        return false;
+    }
     if (!slot.tile.valid()) return false;
 
     // Pre-bake the 128×128 downsample: each output cell is the mean

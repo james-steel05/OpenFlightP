@@ -43,10 +43,23 @@ public:
     // on success. If the cache is full, replaces the oldest tile
     // (FIFO — bounded memory, DO-178C §3.2). Path is stored so a
     // reload can re-resolve the file.
+    //
+    // Step 11: `load()` delegates to `loadFromMemory()` after reading
+    // the file into a heap string — the downsample logic lives in
+    // one place.
     bool load(const std::string& path) noexcept;
+
+    // Parse the bytes in `text` and add the tile to the cache.
+    // `filename` is parsed by HgtParser to recover the tile origin
+    // (southLat, westLon) — pass just the basename (e.g.
+    // "S26E028.hgt"). The text bytes are parsed in-memory; no
+    // filesystem write.
+    bool loadFromMemory(const std::string& text,
+                        const std::string& filename) noexcept;
 
     void clear() noexcept;
     std::size_t size() const noexcept { return tiles_.size(); }
+    bool empty() const noexcept { return tiles_.empty(); }
 
     // Sample elevation in meters at (latSigned, lonSigned) with the
     // project convention (north-positive latitude, East-positive

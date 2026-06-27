@@ -1,17 +1,18 @@
 // Engine.cpp — Aviation Navigation Engine core façade implementation
-//              (M5 / Step 7, Step 8, Step 9, Step 10)
+//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
 //            requirements_spec.md §3.2 (Requirements Traceability)
 //
 // The Step 8 visible-tile-map surface (camera, input queue, bundled
-// MBTiles, drawTiles), the Step 9 airspaces overlay surface, and the
-// Step 10 obstacles overlay surface are all gated by AVIATION_HOST_BUILD
-// so the host test harness doesn't pull in storage/ geo dependencies.
-// The host path satisfies Step 7's deterministic-tick contract
-// identically; the new Step 8 / Step 9 / Step 10 methods become no-ops
-// on host (returning false / default).
+// MBTiles, drawTiles), the Step 9 airspaces overlay surface, the
+// Step 10 obstacles overlay surface, and the Step 11 terrain overlay
+// surface are all gated by AVIATION_HOST_BUILD so the host test
+// harness doesn't pull in storage/ geo/ terrain dependencies. The
+// host path satisfies Step 7's deterministic-tick contract
+// identically; the new Step 8 / Step 9 / Step 10 / Step 11 methods
+// become no-ops on host (returning false / default).
 
 #include "core/Engine.hpp"
 
@@ -40,6 +41,9 @@
 #include "geo/PngDecoder.hpp"
 #include "geo/TileCache.hpp"
 #include "geo/TileRenderer.hpp"
+
+#include "terrain/ElevationProvider.hpp"
+#include "terrain/TerrainRenderer.hpp"
 
 #include "storage/OfflineStore.hpp"
 #include "storage/TileProvider.hpp"
@@ -90,6 +94,15 @@ struct Engine::GlState {
     aviation::geo::ObstacleStore         obstacleStore_{};
     aviation::geo::ObstacleRenderer      obstacleRenderer_{};
     std::atomic<std::uint32_t>           visibleObstacles_{0};
+
+    // Step 11 — terrain overlay state. The provider holds up to
+    // kMaxHgtTiles NASADEM tiles; the renderer queries visible tiles
+    // via `prov->visibleTileKeys(camBbox)` and builds the mesh in
+    // place. `loadedTerrainTiles_` is updated by tick() so the JNI
+    // status overlay can read it without locking.
+    aviation::terrain::ElevationProvider* elevation_ = nullptr;
+    aviation::terrain::TerrainRenderer    terrainRenderer_{};
+    std::atomic<std::uint32_t>           loadedTerrainTiles_{0};
 
     // Bounded input queue (kMaxInputEvents). Producer = JNI layer
     // (UI thread); consumer = `tick` (GL thread). A mutex serialises
@@ -152,6 +165,14 @@ Engine::~Engine() noexcept {
             glState_->tileCache_->clear();
             delete glState_->tileCache_;
             glState_->tileCache_ = nullptr;
+        }
+        // Step 11 — release the ElevationProvider cache. The provider
+        // is heap-allocated lazily by `openTerrainDatabaseFromText`
+        // (first-open wins) and owned by the engine.
+        if (glState_->elevation_ != nullptr) {
+            glState_->elevation_->clear();
+            delete glState_->elevation_;
+            glState_->elevation_ = nullptr;
         }
     }
 #endif
@@ -255,6 +276,18 @@ bool Engine::tick(double dtMs) noexcept {
     }
     if (glState_->tileCache_ != nullptr) {
         glState_->tileRenderer_.drawFrame(snap);
+    }
+    // Step 11 — terrain mesh draws between tiles and airspaces.
+    // Terrain is "below" airspace fills but "above" tiles. Translucent
+    // airspaces (alpha 64/255) let terrain color through. The
+    // TerrainRenderer queries ElevationProvider::visibleTileKeys and
+    // builds the mesh in-place from the pre-baked 128×128 downsample.
+    if (glState_->elevation_ != nullptr && !glState_->elevation_->empty()) {
+        glState_->terrainRenderer_.drawFrame(snap);
+        glState_->loadedTerrainTiles_.store(
+            static_cast<std::uint32_t>(glState_->elevation_->size()));
+    } else {
+        glState_->loadedTerrainTiles_.store(0);
     }
     // The airspace overlay must always run last so the translucent fills
     // land on top of the tile map. The renderer queries the store via
@@ -520,6 +553,53 @@ ObstaclesState Engine::obstaclesState() const noexcept {
     if (glState_ == nullptr) return out;
     out.visible = glState_->visibleObstacles_.load();
     out.total   = static_cast<std::uint32_t>(glState_->obstacleStore_.size());
+#endif
+    return out;
+}
+
+// -----------------------------------------------------------------------
+// Step 11 — terrain overlay surface
+// -----------------------------------------------------------------------
+
+bool Engine::openTerrainDatabaseFromText(const std::string& text,
+                                          const std::string& filename) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (glState_->elevation_ == nullptr) {
+        glState_->elevation_ = new (std::nothrow)
+            aviation::terrain::ElevationProvider();
+        if (glState_->elevation_ == nullptr) return false;
+        glState_->terrainRenderer_.attach(glState_->elevation_);
+    }
+    if (!glState_->elevation_->loadFromMemory(text, filename)) return false;
+    glState_->loadedTerrainTiles_.store(
+        static_cast<std::uint32_t>(glState_->elevation_->size()));
+    return true;
+#else
+    (void)text;
+    (void)filename;
+    return false;
+#endif
+}
+
+void Engine::closeTerrainDatabase() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    if (glState_->elevation_ != nullptr) {
+        glState_->elevation_->clear();
+        glState_->loadedTerrainTiles_.store(0);
+    }
+#endif
+}
+
+TerrainState Engine::terrainState() const noexcept {
+    TerrainState out{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr || glState_->elevation_ == nullptr) {
+        return out;
+    }
+    out.loadedTiles =
+        static_cast<std::uint32_t>(glState_->elevation_->size());
 #endif
     return out;
 }

@@ -1,6 +1,6 @@
 // native-lib.cpp — JNI handshake + storage + parser + render-loop surface
 //                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6,
-//                   M5 / Step 7, Step 8, Step 9, Step 10)
+//                   M5 / Step 7, Step 8, Step 9, Step 10, Step 11)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
 //            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6 + Step 7 + Step 8
@@ -48,6 +48,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -709,6 +710,123 @@ Java_com_openflightp_MainActivity_nativeObstaclesState(JNIEnv* env, jclass) {
                   "obstacles: %u visible / %u total",
                   static_cast<unsigned>(s.visible),
                   static_cast<unsigned>(s.total));
+    return env->NewStringUTF(buf);
+}
+
+// ---------------------------------------------------------------------------
+// Step 11 — terrain overlay JNI surface
+// ---------------------------------------------------------------------------
+//
+// The bundled NASADEM HGT tiles live inside the APK at
+// `assets/terrain/*.hgt`. AAssetManager_openDir enumerates them;
+// AAssetManager_open + AAsset_read extracts the bytes for each tile.
+// Each tile is exactly kHgtFileBytes (2,884,802 bytes); we hand the
+// bytes straight to Engine::openTerrainDatabaseFromText — no temp
+// files. The bundled-APK path mirrors nativeOpenObstaclesDatabase
+// byte-for-byte.
+
+// Walk the bundled terrain directory and load every *.hgt entry into
+// the engine's ElevationProvider cache. Returns JNI_TRUE if at least
+// one tile loaded successfully (the bundle may be partially missing
+// if the NASA NASADEM endpoint was unavailable at bundling time).
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenTerrainDatabase(
+    JNIEnv* env, jclass, jobject assetManager, jstring pathPrefix) {
+    if (assetManager == nullptr || pathPrefix == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(pathPrefix, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    // Copy the path then release the JNI string before doing any
+    // additional work that might call back into the JVM (avoids the
+    // "pending exception" footgun).
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(pathPrefix, utf);
+    // Strip the Android "/assets/" prefix to get the AAsset-relative
+    // directory (e.g. "/assets/terrain" -> "terrain").
+    std::string dir = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (dir.compare(0, kPrefix.size(), kPrefix) == 0) {
+        dir = dir.substr(kPrefix.size());
+    }
+    AAssetDir* aDir = AAssetManager_openDir(mgr, dir.c_str());
+    if (aDir == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenTerrainDatabase: AAssetManager_openDir(%s) failed",
+                            dir.c_str());
+        return JNI_FALSE;
+    }
+    std::size_t loaded = 0;
+    std::size_t skipped = 0;
+    const char* entry = AAssetDir_getNextFileName(aDir);
+    while (entry != nullptr) {
+        const std::size_t nameLen = std::strlen(entry);
+        const bool isHgt = nameLen >= 4 &&
+                           std::strcmp(entry + nameLen - 4, ".hgt") == 0;
+        if (isHgt) {
+            // The asset path must include the directory prefix for
+            // AAssetManager_open. dir + "/" + entry.
+            const std::string assetName = dir + "/" + entry;
+            AAsset* asset = AAssetManager_open(mgr, assetName.c_str(),
+                                               AASSET_MODE_BUFFER);
+            if (asset != nullptr) {
+                const off_t size = AAsset_getLength(asset);
+                if (size > 0 &&
+                    static_cast<std::size_t>(size) ==
+                        aviation::terrain::kHgtFileBytes) {
+                    std::string text(static_cast<std::size_t>(size), '\0');
+                    const int got = AAsset_read(asset, text.data(),
+                                                static_cast<std::size_t>(size));
+                    if (got > 0 && static_cast<off_t>(got) == size) {
+                        // Pass the basename (no directory prefix) so
+                        // HgtParser::parseBytes can recover the tile
+                        // origin via the NASADEM filename convention.
+                        const std::string basename(entry);
+                        if (g_engine.openTerrainDatabaseFromText(text, basename)) {
+                            ++loaded;
+                        } else {
+                            ++skipped;
+                        }
+                    } else {
+                        ++skipped;
+                    }
+                } else {
+                    ++skipped;
+                }
+                AAsset_close(asset);
+            } else {
+                ++skipped;
+            }
+        }
+        entry = AAssetDir_getNextFileName(aDir);
+    }
+    AAssetDir_close(aDir);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeOpenTerrainDatabase: loaded %zu / skipped %zu",
+                        loaded, skipped);
+    return loaded > 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+// Close the bundled terrain source and tear down its cache. Safe to
+// call when the asset was never opened. Called from onPause before
+// nativeCloseObstaclesDatabase.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeCloseTerrainDatabase(JNIEnv*, jclass) {
+    g_engine.closeTerrainDatabase();
+}
+
+// Telemetry string for the terrain overlay status line. Format:
+//   "terrain: N tiles loaded"
+// Returns "engine-not-ready" if the engine has not been initialised.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeTerrainState(JNIEnv* env, jclass) {
+    if (!g_engine.isGlReady()) {
+        return env->NewStringUTF("engine-not-ready");
+    }
+    const auto s = g_engine.terrainState();
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "terrain: %u tiles loaded",
+                  static_cast<unsigned>(s.loadedTiles));
     return env->NewStringUTF(buf);
 }
 

@@ -1,5 +1,5 @@
 // Engine.hpp — Aviation Navigation Engine core façade
-//              (M5 / Step 7, Step 8, Step 9, Step 10)
+//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
@@ -30,6 +30,13 @@
 // Step 9 airspaces API; `tick(dtMs)` now drives `drawTiles()`,
 // `airspaceRenderer_.drawFrame()`, and `obstacleRenderer_.drawFrame()`
 // in that order so each layer lands above the one below it.
+//
+// Step 11 overlays NASADEM HGT terrain (hillshaded 6-stop colormap)
+// on top of the tile map. The `openTerrainDatabaseFromText` /
+// `closeTerrainDatabase` / `terrainState` surface mirrors the
+// Step 10 obstacles API; `tick(dtMs)` now drives the terrain
+// renderer between `drawTiles()` and `airspaceRenderer_.drawFrame()`
+// so terrain color shows through the translucent airspace fills.
 
 #pragma once
 
@@ -98,6 +105,14 @@ struct AirspacesState {
 struct ObstaclesState {
     std::uint32_t visible = 0;
     std::uint32_t total   = 0;
+};
+
+// Step 11 — terrain overlay telemetry. `loadedTiles` is the count
+// of HGT tiles currently in the ElevationProvider cache; the
+// terrain mesh draws whatever subset intersects the camera bbox.
+// Exposed to the JNI layer for the status overlay.
+struct TerrainState {
+    std::uint32_t loadedTiles = 0;
 };
 
 // A single input gesture (touch scroll or pinch scale) — Step 8 /
@@ -239,6 +254,37 @@ public:
     // Snapshot of the obstacles overlay telemetry (visible count from
     // the last frame + total loaded count). Safe to call any time.
     ObstaclesState obstaclesState() const noexcept;
+
+    // -------------------------------------------------------------------
+    // Step 11 — terrain overlay surface
+    // -------------------------------------------------------------------
+
+    // Open an in-memory NASADEM HGT bundle as the terrain source.
+    // Wires the engine's private `elevation_` and attaches it to the
+    // TerrainRenderer; the next `tick(dtMs)` will draw the mesh
+    // between the tile map and the airspaces. Returns false if any
+    // tile fails to parse.
+    //
+    // Mirrors `openAirspacesDatabaseFromText`: the bundled-APK path
+    // uses AAssetManager to extract each tile's bytes on the Java
+    // side and hand them to the engine here (bypassing std::ifstream,
+    // which cannot open Android assets).
+    //
+    // `text` is the raw HGT bytes (kHgtFileBytes long). `filename` is
+    // the basename used by HgtParser to recover the tile origin
+    // (southLat, westLon) — pass just the basename (e.g. "S26E028.hgt").
+    bool openTerrainDatabaseFromText(const std::string& text,
+                                     const std::string& filename) noexcept;
+
+    // Close the bundled terrain source. Safe to call when the database
+    // was never opened.
+    void closeTerrainDatabase() noexcept;
+
+    // Snapshot of the terrain overlay telemetry (total tile count
+    // loaded). The visible count is implicit — the renderer picks
+    // visible tiles via ElevationProvider::visibleTileKeys. Safe to
+    // call any time.
+    TerrainState terrainState() const noexcept;
 
 private:
     std::uint8_t  subsystemSlots_[kMaxSubsystems] = {};

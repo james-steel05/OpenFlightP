@@ -141,6 +141,18 @@ public class MainActivity extends AppCompatActivity {
         // pattern as the airspace open above.
         nativeOpenObstaclesDatabase(getAssets(), "/assets/ZA-obstacles.csv");
 
+        // Step 11: open the bundled terrain dataset on a background thread
+        // so the UI thread doesn't block while 252 HGT tiles (each 2.4 MiB)
+        // parse + downsample. The spec calls for incremental load — the
+        // overlay updates tile-by-tile as each one finishes.
+        //
+        // We marshal the post-load overlay refresh back to the UI thread
+        // via runOnUiThread so refreshStatusOverlay() runs on the right looper.
+        new Thread(() -> {
+            nativeOpenTerrainDatabase(getAssets(), "/assets/terrain");
+            runOnUiThread(() -> refreshStatusOverlay());
+        }).start();
+
         // Resume the GL render loop.
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onResume();
@@ -165,6 +177,10 @@ public class MainActivity extends AppCompatActivity {
         // before we close the tile database. Mirrors the onResume open order.
         nativeCloseAirspacesDatabase();
 
+        // Step 11: release the bundled terrain source so its ElevationProvider
+        // cache is torn down before the obstacles/airspaces indexes.
+        nativeCloseTerrainDatabase();
+
         // Step 10: release the bundled obstacles source so its index is
         // torn down before the airspaces index.
         nativeCloseObstaclesDatabase();
@@ -177,26 +193,35 @@ public class MainActivity extends AppCompatActivity {
 
     /**
      * Refresh the status overlay TextView with the live camera state,
-     * airspace state, optional obstacle state, and frame-stats strings.
-     * Runs on the main thread (the Handler posts to Looper.getMainLooper()).
+     * airspace state, optional obstacle state, optional terrain state,
+     * and frame-stats strings. Runs on the main thread (the Handler
+     * posts to Looper.getMainLooper()).
      *
      * <p>The {@code obst:} line is only emitted when the obstacles
      * overlay actually has data loaded ({@code M total > 0}). When the
      * asset was never opened (or the engine reports zero obstacles),
      * the line is removed from the overlay so the status text stays at
      * the previous 3-line layout.
+     *
+     * <p>The {@code ter:} line is only emitted when the terrain
+     * overlay has at least one tile loaded ({@code N >= 1}). When the
+     * bundle was empty / unavailable, the line collapses out so the
+     * overlay stays at its previous layout.
      */
     private void refreshStatusOverlay() {
         if (binding == null || binding.statusOverlay == null) return;
         final String cam      = nativeCameraState();
         final String air      = nativeAirspacesState();
         final String obst     = nativeObstaclesState();
+        final String ter      = nativeTerrainState();
         final String stats    = nativeFrameStats();
         final boolean showObst = obstaclesLineVisible(obst);
+        final boolean showTer  = terrainLineVisible(ter);
         binding.statusOverlay.setText(
             "cam: "    + cam   + "\n" +
             "air: "    + air   + "\n" +
             (showObst ? "obst: " + obst + "\n" : "") +
+            (showTer  ? "ter: "  + ter  + "\n" : "") +
             "fs: "     + stats);
     }
 
@@ -226,6 +251,23 @@ public class MainActivity extends AppCompatActivity {
         } catch (NumberFormatException ex) {
             return false;
         }
+    }
+
+    /**
+     * Decide whether the {@code ter:} status line should be rendered.
+     * The line is shown only when the terrain overlay has at least one
+     * tile loaded. The native side returns
+     * {@code "terrain: N tiles loaded"} on success or
+     * {@code "engine-not-ready"} before GL init — both are inspected here.
+     */
+    private static boolean terrainLineVisible(String ter) {
+        if (ter == null) return false;
+        // The status string starts with "terrain: 0 tiles loaded" when
+        // the bundle was empty / unavailable. We hide the line in that
+        // case so the overlay collapses back to its previous layout.
+        if (ter.startsWith("terrain: 0")) return false;
+        if (ter.equals("engine-not-ready")) return false;
+        return true;
     }
 
     /**
@@ -382,6 +424,24 @@ public class MainActivity extends AppCompatActivity {
      * or "engine-not-ready" if the engine has not been initialised.
      */
     public static native String nativeObstaclesState();
+
+    /**
+     * Step 11: open the bundled NASADEM HGT terrain directory. Walks
+     * `path` (typically "/assets/terrain") and loads every *.hgt tile
+     * into the engine's ElevationProvider cache. Returns true on success
+     * if at least one tile loaded.
+     */
+    public static native boolean nativeOpenTerrainDatabase(
+            AssetManager assetManager, String path);
+
+    /** Step 11: release the bundled terrain source. */
+    public static native void nativeCloseTerrainDatabase();
+
+    /**
+     * Step 11: telemetry string for the terrain overlay status line.
+     * Format: "terrain: N tiles loaded".
+     */
+    public static native String nativeTerrainState();
 
     /**
      * Step 8: seed the engine's camera state. {@code lat} is
