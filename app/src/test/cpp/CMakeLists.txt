@@ -71,6 +71,9 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainColormap.hpp"
     # Step 11 / Task 5 — TerrainMesh is host-buildable (no GL).
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainMesh.cpp"
+    # Step 11 / Task 6 — TerrainRenderer's GL path is gated by
+    # AVIATION_HOST_BUILD; host build exercises only the mesh build.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainRenderer.cpp"
 )
 
 add_library(aviation_host STATIC ${HOST_SOURCES})
