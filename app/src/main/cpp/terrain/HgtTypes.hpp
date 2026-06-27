@@ -37,6 +37,12 @@ inline constexpr std::uint64_t kHgtFileBytes  =
 // ≈ 78 MiB raw — bounded enough for an embedded device.
 inline constexpr std::uint32_t kMaxHgtTiles  = 32;
 
+// Pre-baked 128×128 downsample of each HGT tile, computed once at
+// load time. Used by TerrainMesh::build() to keep per-frame sampling
+// cost O(visible_verts) instead of O(visible_verts × HGT_block_size).
+inline constexpr std::uint32_t kDownsampleSize   = 128;
+inline constexpr std::uint32_t kDownsampleCount = kDownsampleSize * kDownsampleSize;
+
 // A single 1°×1° NASADEM tile. Samples are stored in row-major order
 // (north → south, west → east), with row 0 at the northern edge and
 // column 0 at the western edge. The origin (southLat, westLon) gives
@@ -59,6 +65,7 @@ struct HgtTile {
     // Column j corresponds to longitude
     //   lon = westLonDeg + j / (kHgtGridSide - 1)
     std::vector<std::int16_t> samples;     // size == kHgtSampleCount
+    std::array<std::int16_t, kDownsampleCount> downsampled{};
     bool valid() const noexcept {
         return samples.size() == kHgtSampleCount;
     }
