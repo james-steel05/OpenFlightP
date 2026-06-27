@@ -67,6 +67,8 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
+    # Step 11 / Task 3 — TerrainColormap is header-only.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainColormap.hpp"
 )
 
 add_library(aviation_host STATIC ${HOST_SOURCES})
@@ -286,3 +288,8 @@ add_test(NAME obstacle_color_test COMMAND obstacle_color_test)
 add_executable(obstacle_label_atlas_test obstacle_label_atlas_test.cpp)
 target_link_libraries(obstacle_label_atlas_test PRIVATE aviation_host)
 add_test(NAME obstacle_label_atlas_test COMMAND obstacle_label_atlas_test)
+
+# Step 11 / Task 3 — TerrainColormap 6-stop lookup test (no GL, no Engine).
+add_executable(terrain_colormap_test terrain_colormap_test.cpp)
+target_link_libraries(terrain_colormap_test PRIVATE aviation_host)
+add_test(NAME terrain_colormap_test COMMAND terrain_colormap_test)
