@@ -19,9 +19,17 @@
 #include <string>
 #include <vector>
 
+#include "geometry/Quadtree.hpp"
 #include "terrain/HgtTypes.hpp"
 
 namespace aviation::terrain {
+
+// 1°×1° tile identifier (south-west corner). Used by the
+// terrain renderer to enumerate which HGT tiles are visible.
+struct TileKey {
+    double southLat;  // north-positive latitude of southern edge
+    double westLon;   // East-positive longitude of western edge
+};
 
 class ElevationProvider {
 public:
@@ -58,6 +66,14 @@ public:
         std::string path;
         HgtTile     tile;
     };
+
+    // Pure function over the loaded tile set. Returns the set of
+    // 1°×1° HGT tiles whose AABB intersects `viewport`. Output is
+    // bounded to 32 entries (covers zoom 5+). On an empty provider,
+    // n == 0.
+    void visibleTileKeys(const aviation::geometry::Bounds<double>& viewport,
+                         std::array<TileKey, 32>& out,
+                         std::size_t& n) const noexcept;
 
 private:
     std::vector<Slot> tiles_;

@@ -4,9 +4,12 @@
 
 #include "terrain/ElevationProvider.hpp"
 
+#include "geometry/Quadtree.hpp"
 #include "terrain/HgtParser.hpp"
+#include "terrain/HgtTypes.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -73,6 +76,33 @@ bool ElevationProvider::load(const std::string& path) noexcept {
     slot.path = path;
     if (!HgtParser::parseFile(path, slot.tile)) return false;
     if (!slot.tile.valid()) return false;
+
+    // Pre-bake the 128×128 downsample: each output cell is the mean
+    // of a ~28×28 source block. Runs once per tile at load time.
+    // Source block size: 3601/128 = 28.13 → use 28 (drop remainder).
+    constexpr std::uint32_t kBlockSide = 28;
+    for (std::uint32_t r = 0; r < kDownsampleSize; ++r) {
+        for (std::uint32_t c = 0; c < kDownsampleSize; ++c) {
+            const std::uint32_t srcR0 = r * kBlockSide;
+            const std::uint32_t srcC0 = c * kBlockSide;
+            std::int32_t sum = 0;
+            std::uint32_t n = 0;
+            for (std::uint32_t dr = 0; dr < kBlockSide; ++dr) {
+                for (std::uint32_t dc = 0; dc < kBlockSide; ++dc) {
+                    const std::int16_t v =
+                        slot.tile.samples[hgtIndex(srcR0 + dr, srcC0 + dc)];
+                    if (v != kHgtNoData) {
+                        sum += v;
+                        ++n;
+                    }
+                }
+            }
+            slot.tile.downsampled[r * kDownsampleSize + c] =
+                (n == 0) ? kHgtNoData
+                         : static_cast<std::int16_t>(sum / static_cast<std::int32_t>(n));
+        }
+    }
+
     if (tiles_.size() >= kMaxHgtTiles) {
         // Evict oldest (front of the FIFO).
         tiles_.erase(tiles_.begin());
@@ -100,6 +130,25 @@ double ElevationProvider::queryElevation(double latSigned,
             (lonSigned - tile->westLonDeg)
             * static_cast<double>(kHgtGridSide - 1);
     return bilinear(*tile, rowF, colF);
+}
+
+void ElevationProvider::visibleTileKeys(
+        const aviation::geometry::Bounds<double>& viewport,
+        std::array<TileKey, 32>& out,
+        std::size_t& n) const noexcept {
+    n = 0;
+    for (const auto& slot : tiles_) {
+        if (n >= out.size()) break;  // bounded to 32
+        const double south = slot.tile.southLatDegSigned;
+        const double north = south + 1.0;
+        const double west  = slot.tile.westLonDeg;
+        const double east  = west + 1.0;
+        // Tile intersects viewport iff its bbox overlaps the viewport bbox.
+        if (south <= viewport.maxLat && north >= viewport.minLat &&
+            west  <= viewport.maxLon && east  >= viewport.minLon) {
+            out[n++] = TileKey{south, west};
+        }
+    }
 }
 
 } // namespace aviation::terrain

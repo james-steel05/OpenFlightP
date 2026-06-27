@@ -91,6 +91,35 @@ inline std::int16_t bswap16(std::int16_t v) noexcept {
 
 } // namespace
 
+bool HgtParser::parseBytes(const std::string& path,
+                            const std::uint8_t* bytes,
+                            std::size_t bytesLen,
+                            HgtTile& out) noexcept {
+    out = HgtTile{};
+    if (!parseName(path, out.southLatDegSigned, out.westLonDeg)) {
+        return false;
+    }
+    if (bytes == nullptr) return false;
+    if (bytesLen < static_cast<std::size_t>(kHgtFileBytes)) return false;
+    out.samples.assign(kHgtSampleCount, 0);
+    // Copy + byte-swap in one pass: copy the big-endian bytes into
+    // the int16_t array (via memcpy — keeps us out of strict-aliasing
+    // trouble) and then swap if the host is little-endian.
+    std::memcpy(out.samples.data(), bytes, static_cast<std::size_t>(kHgtFileBytes));
+    // Byte-swap big-endian → host. On little-endian hosts (Android
+    // arm64, x86_64) this is required; on a hypothetical big-endian
+    // host the swap is a no-op and bswap16 is still a well-defined
+    // identity (we just check the byte order and skip if equal).
+    static const std::uint16_t kProbe = 0x0001;
+    const bool hostIsLittle = *reinterpret_cast<const unsigned char*>(&kProbe) == 0x01;
+    if (hostIsLittle) {
+        for (std::size_t i = 0; i < out.samples.size(); ++i) {
+            out.samples[i] = bswap16(out.samples[i]);
+        }
+    }
+    return true;
+}
+
 bool HgtParser::parseFile(const std::string& path, HgtTile& out) noexcept {
     out = HgtTile{};
     if (!parseName(path, out.southLatDegSigned, out.westLonDeg)) {

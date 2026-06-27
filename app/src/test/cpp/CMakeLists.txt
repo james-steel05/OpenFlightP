@@ -293,3 +293,8 @@ add_test(NAME obstacle_label_atlas_test COMMAND obstacle_label_atlas_test)
 add_executable(terrain_colormap_test terrain_colormap_test.cpp)
 target_link_libraries(terrain_colormap_test PRIVATE aviation_host)
 add_test(NAME terrain_colormap_test COMMAND terrain_colormap_test)
+
+# Step 11 / Task 4 — ElevationProvider::visibleTileKeys + 128x128 downsample.
+add_executable(terrain_visible_tile_keys_test terrain_visible_tile_keys_test.cpp)
+target_link_libraries(terrain_visible_tile_keys_test PRIVATE aviation_host)
+add_test(NAME terrain_visible_tile_keys_test COMMAND terrain_visible_tile_keys_test)
