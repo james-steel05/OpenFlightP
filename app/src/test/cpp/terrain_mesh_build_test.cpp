@@ -36,21 +36,33 @@ using aviation::terrain::TerrainMesh;
 
 namespace fs = std::filesystem;
 
+// Write one big-endian int16 to a binary stream. The NASADEM HGT
+// format is big-endian on disk; without this packing the parser's
+// bswap16 would invert every value (the test ramp would lose its
+// meaning).
+static void writeBe16(std::ofstream& f, std::int16_t v) {
+    const std::uint16_t u = static_cast<std::uint16_t>(v);
+    const char hi = static_cast<char>((u >> 8) & 0xFF);
+    const char lo = static_cast<char>(u & 0xFF);
+    f.put(hi);
+    f.put(lo);
+}
+
 // Build a synthetic HGT with a known ramp at the NW corner.
 // Rows 0..127 cols 0..127 contain elevation = (row + col) * 10 m.
-// All other cells are 0.
+// All other cells are 0. Each sample is written big-endian.
 std::string writeRampHgt(const fs::path& dir, const std::string& name) {
     const fs::path p = dir / name;
     std::ofstream f(p, std::ios::binary);
-    std::vector<std::int16_t> buf(aviation::terrain::kHgtSampleCount, 0);
-    for (std::int32_t r = 0; r < 128; ++r) {
-        for (std::int32_t c = 0; c < 128; ++c) {
-            buf[r * aviation::terrain::kHgtGridSide + c] =
-                static_cast<std::int16_t>((r + c) * 10);
+    for (std::uint32_t r = 0; r < aviation::terrain::kHgtGridSide; ++r) {
+        for (std::uint32_t c = 0; c < aviation::terrain::kHgtGridSide; ++c) {
+            std::int16_t v = 0;
+            if (r < 128u && c < 128u) {
+                v = static_cast<std::int16_t>((r + c) * 10);
+            }
+            writeBe16(f, v);
         }
     }
-    f.write(reinterpret_cast<const char*>(buf.data()),
-            static_cast<std::streamsize>(buf.size() * 2));
     return p.string();
 }
 
@@ -151,8 +163,19 @@ int main() {
         }
     }
 
-    // (f) Per-vertex elevation matches ElevationProvider::queryElevation
-    //     (within a small tolerance, since the downsample averages blocks).
+    // (f) Per-vertex elevation comes from ElevationProvider::
+    //     queryElevationFromDownsampled (Step 11 review C2). The NW
+    //     vertex at lat=-25, lon=28 lands in downsampled[0,0], which
+    //     averages the 28×28 source block at rows [0..27], cols
+    //     [0..27]. The ramp source gives elevation = (r+c)*10 in
+    //     those cells, so the mean is:
+    //       mean(r+c) for r,c ∈ [0..27] = (27*28/2 + 27*28/2) / 28^2
+    //                                  = 378 / 784 (sums) * 2 / 28^2
+    //                                  = 27.0  (r+c average)
+    //       elevation mean = 27.0 * 10 = 270 m.
+    //     (The old bilinear path returned 0 because it sampled the
+    //     exact NW corner row=0,col=0. The new path uses the
+    //     pre-baked downsample, so the assertion moves to 270 m.)
     {
         Camera cam{};
         cam.lat = -26.1392;
@@ -160,18 +183,29 @@ int main() {
         cam.zoom = 11.0;
         mesh.reset();
         mesh.build(cam, prov);
-        // At zoom 11 with 64×64 mesh, the first vertex (top-left of
-        // the mesh) sits at the NW corner of the visible tile, which
-        // is the northern + western edge of S26E028 (lat=-26, lon=28).
-        // The first vertex's lat = -26.0 + 1.0 = -25.0 (north edge).
-        // The first vertex's lon = 28.0 (west edge).
         const auto& v0 = mesh.vertices()[0];
-        // The source HGT has 0..127 row 0..col 127 = ramp (r+c)*10.
-        // At the NW corner of S26E028, row=0 col=0 → 0 m.
-        // queryElevation at (-25.0, 28.0) is in row 0 (top) of the
-        // ramp source grid → 0 m.
-        CHECK(std::fabs(v0.elevMeters - 0.0f) < 50.0f,
-              "NW vertex elevation ≈ 0 m (ramp source)");
+        CHECK(std::fabs(v0.elevMeters - 270.0f) < 50.0f,
+              "NW vertex elevation ≈ 270 m (downsample of NW 28x28 ramp block)");
+    }
+
+    // (g) Direct cross-check: mesh vertex elevation equals the
+    //     ElevationProvider::queryElevationFromDownsampled value at
+    //     the same (lat, lon). This catches any drift between
+    //     TerrainMesh::build and the provider's sampler.
+    {
+        Camera cam{};
+        cam.lat = -26.1392;
+        cam.lon =  28.2460;
+        cam.zoom = 11.0;
+        mesh.reset();
+        mesh.build(cam, prov);
+        // First vertex is at the NW corner of S26E028 (lat=-25, lon=28).
+        const double expected =
+            prov.queryElevationFromDownsampled(-25.0, 28.0);
+        const auto& v0 = mesh.vertices()[0];
+        CHECK(std::fabs(v0.elevMeters -
+                        static_cast<float>(expected)) < 1e-3f,
+              "v0 matches provider's downsampled query");
     }
 
     std::printf("PASS terrain_mesh_build_test\n");

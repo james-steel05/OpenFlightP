@@ -304,6 +304,13 @@ add_executable(terrain_visible_tile_keys_test terrain_visible_tile_keys_test.cpp
 target_link_libraries(terrain_visible_tile_keys_test PRIVATE aviation_host)
 add_test(NAME terrain_visible_tile_keys_test COMMAND terrain_visible_tile_keys_test)
 
+# Step 11 / review C2 — queryElevationFromDownsampled nearest-neighbour
+# lookup over the pre-baked 128×128 downsample. Verifies the downsample
+# is actually consumed by the engine (not just stored).
+add_executable(terrain_downsampled_lookup_test terrain_downsampled_lookup_test.cpp)
+target_link_libraries(terrain_downsampled_lookup_test PRIVATE aviation_host)
+add_test(NAME terrain_downsampled_lookup_test COMMAND terrain_downsampled_lookup_test)
+
 # Step 11 / Task 5 — TerrainMesh::build adaptive-density mesh.
 add_executable(terrain_mesh_build_test terrain_mesh_build_test.cpp)
 target_link_libraries(terrain_mesh_build_test PRIVATE aviation_host)
