@@ -39,7 +39,7 @@ int main() {
         CHECK(std::fabs(c.g - 0.65f) < 1e-6f, "250 m g");
         CHECK(std::fabs(c.b - 0.35f) < 1e-6f, "250 m b");
     }
-    // (c) elevation 1500 m → mountain brown (boundary, exclusive)
+    // (c) elevation 1500 m → mountain brown (boundary, inclusive)
     {
         ColorRgb c = colormapLookup(1500.0f);
         CHECK(std::fabs(c.r - 0.60f) < 1e-6f, "1500 m r");

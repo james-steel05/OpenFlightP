@@ -148,8 +148,13 @@ public class MainActivity extends AppCompatActivity {
         //
         // We marshal the post-load overlay refresh back to the UI thread
         // via runOnUiThread so refreshStatusOverlay() runs on the right looper.
+        // Step 11 review M1: capture getAssets() to a local before the new
+        // Thread lambda — getAssets() must run on the UI thread, and the
+        // background-thread lambda below would otherwise call into the
+        // AppCompatActivity from a worker thread.
+        final AssetManager assets = getAssets();
         new Thread(() -> {
-            nativeOpenTerrainDatabase(getAssets(), "/assets/terrain");
+            nativeOpenTerrainDatabase(assets, "/assets/terrain");
             runOnUiThread(() -> refreshStatusOverlay());
         }).start();
 
@@ -265,7 +270,10 @@ public class MainActivity extends AppCompatActivity {
         // The status string starts with "terrain: 0 tiles loaded" when
         // the bundle was empty / unavailable. We hide the line in that
         // case so the overlay collapses back to its previous layout.
-        if (ter.startsWith("terrain: 0")) return false;
+        // Step 11 review M2: tighten to the exact "terrain: 0 " (with
+        // trailing space) so a hypothetical "terrain: 00 ..." string
+        // (or any other "terrain: 0<digit>" prefix) does not collapse.
+        if (ter.startsWith("terrain: 0 ")) return false;
         if (ter.equals("engine-not-ready")) return false;
         return true;
     }

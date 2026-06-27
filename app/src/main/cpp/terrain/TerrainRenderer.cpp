@@ -212,7 +212,7 @@ bool TerrainRenderer::ensureGlBuffers() noexcept {
     glBindVertexArray(vaoId_);
     glBindBuffer(GL_ARRAY_BUFFER, vboId_);
     // Vertex layout: pos (2 floats) + elev (1 float) + _pad (1 float) +
-    // tileId (1 uint32 = 4 bytes) = 24 bytes per vertex.
+    // tileId (1 uint32 = 4 bytes) = 20 bytes per vertex.
     constexpr GLsizeiptr kVertexStride = sizeof(TerrainMesh::Vertex);
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, eboId_);
@@ -240,6 +240,7 @@ bool TerrainRenderer::ensureGlBuffers() noexcept {
     // a_tileId: uint32 at offset 16. Use glVertexAttribIPointer for
     // integer attribute (matches `in float a_tileId` in the vertex
     // shader by relying on implicit int→float cast at attribute load).
+    // Stride is 20 bytes per vertex (see Vertex layout comment above).
     if (tileIdAttrLoc_ >= 0) {
         glEnableVertexAttribArray(static_cast<GLuint>(tileIdAttrLoc_));
         glVertexAttribIPointer(static_cast<GLuint>(tileIdAttrLoc_), 1,
