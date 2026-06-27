@@ -25,3 +25,7 @@ Mil Flight Mission Planner/SOF_*.csv
 *.mbtiles
 *.hgt
 *.zip
+
+# Step 11 terrain bundling: keep NASADEM HGTs out of source.
+build-cache/terrain/
+app/src/main/assets/terrain/
