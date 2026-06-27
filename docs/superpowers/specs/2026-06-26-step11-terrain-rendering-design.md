@@ -239,7 +239,7 @@ The 128×128 ceiling matches the per-HGT pre-baked downsample resolution (also 1
 | 1500 – 2000 | (0.80, 0.80, 0.80) | High mountain grey |
 | 2000+ | (1.00, 1.00, 1.00) | Snow white |
 
-Boundaries are inclusive at the lower edge, exclusive at the upper edge (matches the host test's "elevation = 500 exactly → highland tan" assertion). The colormap is implemented as a `constexpr` lookup function in `terrain/TerrainColormap.hpp` (NEW header, no .cpp) that both the host test and the fragment shader (via a string of `if/else` mirroring the same constants) share — guaranteed not to drift.
+Boundaries are inclusive at both edges (matches the host test's "elevation = 1500 exactly → mountain brown" and "elevation = 2500 exactly → snow white" assertions — the value goes to whichever bucket it lands on the inside of, so `[1] = 0..500 m`, `[2] = 500..1000 m`, `[3] = 1000..1500 m`, `[4] = 1500..2000 m`, `[5] = 2000+ m`). The colormap is implemented as a `constexpr` lookup function in `terrain/TerrainColormap.hpp` (NEW header, no .cpp) that both the host test and the fragment shader (via a string of `if/else` mirroring the same constants) share — guaranteed not to drift.
 
 ```cpp
 // app/src/main/cpp/terrain/TerrainColormap.hpp
@@ -252,7 +252,7 @@ namespace aviation::terrain {
 
 struct ColorRgb { float r, g, b; };
 
-// 6 stops, lower-inclusive, upper-exclusive. NaN and kHgtNoData both
+// 6 stops, inclusive at both edges. NaN and kHgtNoData both
 // return the first stop (water blue).
 inline constexpr std::array<ColorRgb, 6> kColormapStops = {{
     {0.20f, 0.40f, 0.55f},  // water / no-data
@@ -267,10 +267,10 @@ inline constexpr ColorRgb colormapLookup(float elevMeters) noexcept {
     if (std::isnan(elevMeters) || elevMeters < 0.0f) {
         return kColormapStops[0];
     }
-    if (elevMeters <  500.0f) return kColormapStops[1];
-    if (elevMeters < 1000.0f) return kColormapStops[2];
-    if (elevMeters < 1500.0f) return kColormapStops[3];
-    if (elevMeters < 2000.0f) return kColormapStops[4];
+    if (elevMeters <=  500.0f) return kColormapStops[1];
+    if (elevMeters <= 1000.0f) return kColormapStops[2];
+    if (elevMeters <= 1500.0f) return kColormapStops[3];
+    if (elevMeters <= 2000.0f) return kColormapStops[4];
     return kColormapStops[5];
 }
 

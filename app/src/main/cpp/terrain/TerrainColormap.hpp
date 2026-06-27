@@ -4,9 +4,10 @@
 // fragment shader's if/else string. The constants are guaranteed not
 // to drift: both consumers read the same `kColormapStops` array.
 //
-// Boundaries are inclusive at the lower edge, exclusive at the upper
-// edge. NaN and kHgtNoData both return the first stop (water blue).
-// Elevation < 0 also returns water blue (ocean / no-data sentinel).
+// Boundaries are inclusive at both edges (so 500 m lands in the
+// 0..500 m bucket, 1000 m in the 500..1000 m bucket, etc.). NaN and
+// kHgtNoData both return the first stop (water blue). Elevation < 0
+// also returns water blue (ocean / no-data sentinel).
 
 #pragma once
 

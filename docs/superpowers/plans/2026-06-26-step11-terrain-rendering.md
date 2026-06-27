@@ -1192,6 +1192,8 @@ constexpr const char* kVertexSrc =
 // elevation 45°) multiplied by the 6-stop colormap from
 // terrain/TerrainColormap.hpp. The colormap constants MUST match
 // kColormapStops byte-for-byte — any drift breaks the visual contract.
+// Boundaries are inclusive at both edges — must match colormapLookup()
+// in terrain/TerrainColormap.hpp exactly.
 constexpr const char* kFragmentSrc =
     "#version 300 es\n"
     "precision highp float;\n"
@@ -1201,11 +1203,11 @@ constexpr const char* kFragmentSrc =
     "out vec4 fragColor;\n"
     "\n"
     "vec3 colormap(float e) {\n"
-    "    if (e < 0.0)       return vec3(0.20, 0.40, 0.55); // water\n"
-    "    if (e < 500.0)     return vec3(0.45, 0.65, 0.35); // lowland\n"
-    "    if (e < 1000.0)    return vec3(0.70, 0.65, 0.45); // highland\n"
-    "    if (e < 1500.0)    return vec3(0.60, 0.50, 0.40); // mountain\n"
-    "    if (e < 2000.0)    return vec3(0.80, 0.80, 0.80); // high mtn\n"
+    "    if (e <= 0.0)      return vec3(0.20, 0.40, 0.55); // water\n"
+    "    if (e <= 500.0)    return vec3(0.45, 0.65, 0.35); // lowland\n"
+    "    if (e <= 1000.0)   return vec3(0.70, 0.65, 0.45); // highland\n"
+    "    if (e <= 1500.0)   return vec3(0.60, 0.50, 0.40); // mountain\n"
+    "    if (e <= 2000.0)   return vec3(0.80, 0.80, 0.80); // high mtn\n"
     "    return vec3(1.00, 1.00, 1.00);                     // snow\n"
     "}\n"
     "\n"
