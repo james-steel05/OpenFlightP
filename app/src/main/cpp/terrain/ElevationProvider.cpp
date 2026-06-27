@@ -21,6 +21,7 @@
 #include <cstring>
 #include <fstream>
 #include <ios>
+#include <mutex>
 #include <utility>
 
 namespace aviation::terrain {
@@ -133,21 +134,48 @@ bool ElevationProvider::loadFromMemory(const std::string& text,
         }
     }
 
-    if (tiles_.size() >= kMaxHgtTiles) {
-        // Evict oldest (front of the FIFO).
-        tiles_.erase(tiles_.begin());
+    // Step 11 / C1: take the mutex before mutating `tiles_` so the
+    // GL-thread reader (visibleTileKeys + size + empty) cannot race
+    // a concurrent push_back. The lock is held only for the push_back
+    // (and the optional FIFO evict above), which is O(1) amortized.
+    {
+        std::lock_guard<std::mutex> lk(tilesMutex_);
+        if (tiles_.size() >= kMaxHgtTiles) {
+            // Evict oldest (front of the FIFO).
+            tiles_.erase(tiles_.begin());
+        }
+        tiles_.push_back(std::move(slot));
     }
-    tiles_.push_back(std::move(slot));
     return true;
 }
 
 void ElevationProvider::clear() noexcept {
+    std::lock_guard<std::mutex> lk(tilesMutex_);
     tiles_.clear();
+}
+
+std::size_t ElevationProvider::size() const noexcept {
+    std::lock_guard<std::mutex> lk(tilesMutex_);
+    return tiles_.size();
+}
+
+bool ElevationProvider::empty() const noexcept {
+    std::lock_guard<std::mutex> lk(tilesMutex_);
+    return tiles_.empty();
 }
 
 double ElevationProvider::queryElevation(double latSigned,
                                          double lonSigned) const noexcept {
-    const HgtTile* tile = findTile(tiles_, latSigned, lonSigned);
+    // Step 11 / C1: snapshot the tiles_ pointer under the mutex; the
+    // tile data we read is owned by Slot and lives as long as the
+    // provider, so a stable pointer is safe even after the lock is
+    // released (the Slot itself only goes away when clear() runs,
+    // and the GL-thread tick caller has its own lifetime model).
+    const HgtTile* tile;
+    {
+        std::lock_guard<std::mutex> lk(tilesMutex_);
+        tile = findTile(tiles_, latSigned, lonSigned);
+    }
     if (tile == nullptr) return std::nan("");
 
     // The grid is row-major north → south. Row 0 is the northern
@@ -162,10 +190,56 @@ double ElevationProvider::queryElevation(double latSigned,
     return bilinear(*tile, rowF, colF);
 }
 
+double ElevationProvider::queryElevationFromDownsampled(
+        double latSigned, double lonSigned) const noexcept {
+    // Step 11 / C2: nearest-neighbour sampler over the pre-baked
+    // 128×128 downsample (slot.tile.downsampled[r * kDownsampleSize + c]).
+    // The cell resolution is exactly 1° / 127 (the downsample has 128
+    // cells over a 1° span — we use 127 to map the inclusive top edge
+    // and inclusive right edge). Returns NaN if no tile contains the
+    // point or the chosen cell is kHgtNoData.
+    //
+    // Step 11 / C1: snapshot the slot pointer under the mutex; the
+    // Slot lives in tiles_ and is freed only by clear() which the
+    // GL thread is never racing against (the destructor ordering in
+    // ~Engine() holds the same mutex via this->clear() before the
+    // delete).
+    const HgtTile* tile;
+    {
+        std::lock_guard<std::mutex> lk(tilesMutex_);
+        tile = findTile(tiles_, latSigned, lonSigned);
+    }
+    if (tile == nullptr) return std::nan("");
+
+    const double south = tile->southLatDegSigned;
+    const double west  = tile->westLonDeg;
+    // Cell coordinate over [0, kDownsampleSize - 1]. The downsample
+    // is 128 cells wide; we use 127 as the divisor so row=0 sits at
+    // the north edge (lat = south + 1) and row=127 sits at the south
+    // edge (lat = south). Column 0 at west, column 127 at west + 1.
+    constexpr double kCells = static_cast<double>(kDownsampleSize - 1);
+    double rowF = (1.0 - (latSigned - south)) * kCells;
+    double colF = (lonSigned - west) * kCells;
+    if (rowF < 0.0) rowF = 0.0;
+    if (rowF > kCells) rowF = kCells;
+    if (colF < 0.0) colF = 0.0;
+    if (colF > kCells) colF = kCells;
+    const std::uint32_t row = static_cast<std::uint32_t>(rowF + 0.5);
+    const std::uint32_t col = static_cast<std::uint32_t>(colF + 0.5);
+    const std::int16_t v = tile->downsampled[row * kDownsampleSize + col];
+    if (v == kHgtNoData) return std::nan("");
+    return static_cast<double>(v);
+}
+
 void ElevationProvider::visibleTileKeys(
         const aviation::geometry::Bounds<double>& viewport,
         std::array<TileKey, 32>& out,
         std::size_t& n) const noexcept {
+    // Step 11 / C1: hold the mutex across the iteration. The output
+    // array is caller-owned so copying out[i] before releasing the
+    // lock is not needed; the range-for binds to tiles_ which is
+    // protected for the whole loop.
+    std::lock_guard<std::mutex> lk(tilesMutex_);
     n = 0;
     for (const auto& slot : tiles_) {
         if (n >= out.size()) break;  // bounded to 32

@@ -16,6 +16,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -58,8 +59,8 @@ public:
                         const std::string& filename) noexcept;
 
     void clear() noexcept;
-    std::size_t size() const noexcept { return tiles_.size(); }
-    bool empty() const noexcept { return tiles_.empty(); }
+    std::size_t size() const noexcept;
+    bool empty() const noexcept;
 
     // Sample elevation in meters at (latSigned, lonSigned) with the
     // project convention (north-positive latitude, East-positive
@@ -67,7 +68,21 @@ public:
     // the slippy inverse projection). Returns NaN if the point falls
     // outside every loaded tile, or if all four corner samples are
     // kHgtNoData.
+    //
+    // Step 11 / C2: this is the full 3601x3601 bilinear sampler —
+    // kept for callers (tests, diagnostics) that need the precise
+    // value. TerrainMesh::build uses queryElevationFromDownsampled
+    // instead so per-vertex sampling is O(1) per call instead of
+    // O(28x28).
     double queryElevation(double latSigned, double lonSigned) const noexcept;
+
+    // Nearest-neighbour sampler on the pre-baked 128x128 downsample
+    // (slot.tile.downsampled[r * kDownsampleSize + c]). Returns NaN
+    // if no tile contains the point or the selected downsample cell
+    // is kHgtNoData. Used by TerrainMesh::build to keep per-frame
+    // sampling cost O(visible_verts) at zoom >= 13.
+    double queryElevationFromDownsampled(double latSigned,
+                                         double lonSigned) const noexcept;
 
     // FIFO replacement: each slot holds the path it was loaded from
     // (for diagnostics) plus the parsed tile. The order of `tiles_`
@@ -89,7 +104,15 @@ public:
                          std::size_t& n) const noexcept;
 
 private:
-    std::vector<Slot> tiles_;
+    // Step 11 / C1: a background thread (MainActivity.onResume spawns
+    // `new Thread(...)` for the asset walk) writes via loadFromMemory,
+    // while the GL thread reads via visibleTileKeys + size + empty
+    // from Engine::tick. Concurrent push_back (which may reallocate)
+    // and range-for over `tiles_` is UB. The mutex is non-recursive:
+    // every operation that touches `tiles_` takes it briefly, and
+    // no internal code path re-enters the same lock.
+    mutable std::mutex       tilesMutex_;
+    std::vector<Slot>        tiles_;
 };
 
 } // namespace aviation::terrain
