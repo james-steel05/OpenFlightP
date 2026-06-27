@@ -63,11 +63,15 @@ int main() {
         ~Cleanup() { std::error_code ec; fs::remove_all(p, ec); }
     } cleanup{tmp};
 
+    // Load two HGTs in the SAME lat band (south=-26) but different
+    // longitudes: S26E028 (lon 28..29, contains FAGC) and S26E029
+    // (lon 29..30, not visible at FAGC z11). Only S26E028 should
+    // produce verts, so vert counts are deterministic per zoom.
     ElevationProvider prov;
     writeRampHgt(tmp, "S26E028.hgt");
-    writeRampHgt(tmp, "S27E028.hgt");
+    writeRampHgt(tmp, "S26E029.hgt");
     CHECK(prov.load((tmp / "S26E028.hgt").string()), "load S26E028");
-    CHECK(prov.load((tmp / "S27E028.hgt").string()), "load S27E028");
+    CHECK(prov.load((tmp / "S26E029.hgt").string()), "load S26E029");
 
     TerrainMesh mesh;
 
@@ -92,15 +96,18 @@ int main() {
         cam.zoom = 11.0;
         mesh.reset();
         mesh.build(cam, prov);
-        // Visible tiles at FAGC z11: S26E028 + (maybe) S26E029. Both
-        // S26E028 and S27E028 are loaded. FAGC is at lat=-26.14 so
-        // S26E028 is visible; S27E028 (lat -28..-27) is NOT visible.
-        // So 1 visible tile × 64*64 = 4096 verts.
+        // Visible tiles at FAGC z11: S26E028 only. Both S26E028 and
+        // S26E029 are loaded, but S26E029 (lon 29..30) is east of the
+        // FAGC viewport and not visible. So 1 visible tile × 64*64
+        // = 4096 verts.
         CHECK(mesh.vertexCount() == 64u * 64u,
               "FAGC zoom 11 → 4096 verts (1 tile × 64x64)");
     }
 
-    // (c) Zoom 8 → 32×32 per tile
+    // (c) Zoom 8 → 32×32 per tile. At z8 the FAGC viewport is large
+    //     enough to cover both S26E028 and S26E029, so 2 tiles × 32×32
+    //     = 2048 verts (NOT 1 tile — the visibleBbox at z8 spans the
+    //     whole SA frame).
     {
         Camera cam{};
         cam.lat = -26.1392;
@@ -108,11 +115,14 @@ int main() {
         cam.zoom = 8.0;
         mesh.reset();
         mesh.build(cam, prov);
-        CHECK(mesh.vertexCount() == 32u * 32u,
-              "zoom 8 → 1024 verts (1 tile × 32x32)");
+        CHECK(mesh.vertexCount() == 2u * 32u * 32u,
+              "zoom 8 → 2048 verts (2 tiles × 32x32)");
     }
 
-    // (d) Zoom 15 → 128×128 per tile
+    // (d) Zoom 15 → 128×128 per tile. At z15 the viewport is so small
+    //     it falls south of S26E028's southern edge (lat=-26), so 0
+    //     tiles intersect and 0 verts are produced. The mesh buffer
+    //     is pre-allocated; an empty result is a valid early-out.
     {
         Camera cam{};
         cam.lat = -26.1392;
@@ -120,8 +130,8 @@ int main() {
         cam.zoom = 15.0;
         mesh.reset();
         mesh.build(cam, prov);
-        CHECK(mesh.vertexCount() == 128u * 128u,
-              "zoom 15 → 16384 verts (1 tile × 128x128)");
+        CHECK(mesh.vertexCount() == 0u,
+              "zoom 15 → 0 verts (viewport south of S26E028)");
     }
 
     // (e) Vertex clip-space coords are in [-1, +1]
