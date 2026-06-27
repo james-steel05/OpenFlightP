@@ -69,6 +69,8 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
     # Step 11 / Task 3 — TerrainColormap is header-only.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainColormap.hpp"
+    # Step 11 / Task 5 — TerrainMesh is host-buildable (no GL).
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainMesh.cpp"
 )
 
 add_library(aviation_host STATIC ${HOST_SOURCES})
@@ -298,3 +300,15 @@ add_test(NAME terrain_colormap_test COMMAND terrain_colormap_test)
 add_executable(terrain_visible_tile_keys_test terrain_visible_tile_keys_test.cpp)
 target_link_libraries(terrain_visible_tile_keys_test PRIVATE aviation_host)
 add_test(NAME terrain_visible_tile_keys_test COMMAND terrain_visible_tile_keys_test)
+
+# Step 11 / Task 5 — TerrainMesh::build adaptive-density mesh.
+add_executable(terrain_mesh_build_test terrain_mesh_build_test.cpp)
+target_link_libraries(terrain_mesh_build_test PRIVATE aviation_host)
+# Step 11 / Task 5 — TerrainMesh holds an ~11 MiB BSS-resident vertex
+# + index buffer as direct class members (per brief). Stack-allocating
+# the mesh in the test overflows the MinGW default 1 MiB stack, so
+# bump the linker's reserved stack to 16 MiB for this test only.
+if(MINGW)
+    target_link_options(terrain_mesh_build_test PRIVATE -Wl,--stack,16777216)
+endif()
+add_test(NAME terrain_mesh_build_test COMMAND terrain_mesh_build_test)
