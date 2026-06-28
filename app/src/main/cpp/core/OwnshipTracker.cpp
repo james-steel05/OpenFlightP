@@ -10,9 +10,9 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 }
 
-bool OwnshipTracker::applyToCamera(const OwnshipState& ownship,
+bool OwnshipTracker::applyToCamera(const geo::OwnshipState& ownship,
                                    double dtSec,
-                                   Camera& cam) const noexcept {
+                                   geo::Camera& cam) const noexcept {
     // Apply orientation mode unconditionally (even when not following) so
     // a free pan doesn't fight the heading-up rotation.
     if (orientationMode() == OrientationMode::HeadingUp && ownship.valid) {

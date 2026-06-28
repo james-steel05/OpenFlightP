@@ -47,8 +47,8 @@ public:
     // Apply follow + heading-up transforms to the camera. dtSec is
     // seconds since last tick. Reads ownship from the snapshot (already
     // consistent). Mutates `cam`. Returns true iff camera was modified.
-    bool applyToCamera(const OwnshipState& ownship, double dtSec,
-                       Camera& cam) const noexcept;
+    bool applyToCamera(const geo::OwnshipState& ownship, double dtSec,
+                       geo::Camera& cam) const noexcept;
 
     // True iff the last applyToCamera snapped (recenter). Suppresses
     // smooth chevron animation on the snap frame.
