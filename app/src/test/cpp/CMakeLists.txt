@@ -356,3 +356,10 @@ add_test(NAME ownship_renderer_draw_chevron_test COMMAND ownship_renderer_draw_c
 add_executable(ownship_renderer_edge_arrow_test ownship_renderer_edge_arrow_test.cpp)
 target_link_libraries(ownship_renderer_edge_arrow_test PRIVATE aviation_host)
 add_test(NAME ownship_renderer_edge_arrow_test COMMAND ownship_renderer_edge_arrow_test)
+
+# Step 12 / Task 10 — Haversine + ETA math verification (mirrors the
+# Java LocationProvider's computeEtaBearing + formatEta). Pure math,
+# no GL, no Engine, no ownship store.
+add_executable(eta_bearing_test eta_bearing_test.cpp)
+target_link_libraries(eta_bearing_test PRIVATE aviation_host)
+add_test(NAME eta_bearing_test COMMAND eta_bearing_test)
