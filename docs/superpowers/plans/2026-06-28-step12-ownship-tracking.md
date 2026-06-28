@@ -2721,3 +2721,49 @@ Plan complete and saved to `docs/superpowers/plans/2026-06-28-step12-ownship-tra
 2. **Inline Execution** - Execute tasks in this session using executing-plans, batch execution with checkpoints
 
 Which approach?
+
+---
+
+## Step 12 Completion Marker
+
+**Status:** COMPLETE
+
+**Branch:** main
+**Date:** 2026-06-28
+
+**Summary:** 13/13 tasks complete. Ownship tracking + GPS integration landed end-to-end.
+
+**Host tests:** 29/29 pass (was 23 before Step 12; +6 new tests for OwnshipStore, OwnshipTracker follow/recenter, OwnshipRenderer chevron/arrow, Haversine/ETA math).
+**NDK build:** BUILD SUCCESSFUL (arm64-v8a + x86_64).
+**JNI symbols:** 42 per ABI (was 36 after Step 11; +6 for ownship natives).
+**APK size:** unchanged from Step 11 baseline + new Java sources.
+
+**Files added in Step 12:**
+- `app/src/main/cpp/geo/OwnshipStore.hpp/cpp` (OwnshipState container, mutex-protected)
+- `app/src/main/cpp/core/OwnshipTracker.hpp/cpp` (atomic FollowMode + OrientationMode + exponential smooth follow + recenter)
+- `app/src/main/cpp/geo/OwnshipRenderer.hpp/cpp` (chevron + edge-arrow composer with pre-allocated VertexBuffer pool)
+- `app/src/main/cpp/geo/Camera.{hpp,cpp}` — extended with `headingOffsetRad` + `worldToScreen`
+- `app/src/main/java/com/openflightp/ui/LocationProvider.java` (LocationManager + SensorManager.TYPE_ROTATION_VECTOR wrapper)
+- `app/src/test/cpp/ownship_*_test.cpp` (6 new tests)
+- `app/src/test/cpp/eta_bearing_test.cpp`
+
+**Files modified in Step 12:**
+- `app/src/main/cpp/core/Engine.hpp/cpp` — 6 new public methods + GlState PIMPL fields
+- `app/src/main/cpp/native-lib.cpp` — 6 new JNI methods
+- `app/src/main/java/com/openflightp/MainActivity.java` — LocationProvider lifecycle, permission flow, toggle buttons, 8-line overlay
+- `app/src/main/AndroidManifest.xml` — ACCESS_FINE_LOCATION + ACCESS_COARSE_LOCATION permissions
+- `app/src/main/res/layout/activity_main.xml` — followButton + orientationButton
+
+**Plan deviations caught + corrected:**
+- Task 5 brief used `std::unique_ptr`; Engine.cpp uses raw `new (std::nothrow)` + `delete`. Implementer correctly used existing pattern.
+- Task 6 brief used non-existent `gl_host_stub_log` symbols. Implementer rewrote tests with `vertexBuf()` introspection.
+- Task 7 brief referenced tests that didn't exist; dropped.
+- Task 10 brief asserted JNB→CPT bearing 218°; actual is 224.5°. Test asserts correct value with inline comment flagging plan error.
+- Task 9 brief placed permissions after `<application>`; Android XML requires before. Implementer placed correctly.
+- Task 9 brief used `@+id/statusOverlay`; existing code uses `@+id/status_overlay`. Implementer preserved.
+
+**TDD catches:**
+- 3 latent bugs caught by red→green cycle in Tasks 4 and 6 (namespace qualification, vertex labels, arrow clipping).
+- 4 plan errors caught by reviewers + implementer self-checks.
+
+**Total Step 12 commits:** 16
