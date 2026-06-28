@@ -53,6 +53,8 @@
 #include <vector>
 
 #include "core/Engine.hpp"
+#include "core/OwnshipTracker.hpp"
+#include "geo/OwnshipStore.hpp"
 #include "geometry/Quadtree.hpp"
 #include "geometry/Tessellator.hpp"
 #include "terrain/ElevationProvider.hpp"
@@ -828,6 +830,76 @@ Java_com_openflightp_MainActivity_nativeTerrainState(JNIEnv* env, jclass) {
     std::snprintf(buf, sizeof(buf), "terrain: %u tiles loaded",
                   static_cast<unsigned>(s.loadedTiles));
     return env->NewStringUTF(buf);
+}
+
+// ---------------------------------------------------------------------------
+// Step 12 — ownship tracking JNI surface
+// ---------------------------------------------------------------------------
+//
+// Pushes the latest GPS + compass reading from `LocationProvider.java`
+// into the engine, and exposes the two toggles (follow mode +
+// orientation mode) plus three telemetry getters used by the status
+// overlay. The string getters mirror the `nativeTerrainState` pattern:
+// fixed-size `char buf[160]` formatted with `snprintf`.
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetOwnship(JNIEnv*, jclass,
+                                                   jdouble lat, jdouble lon,
+                                                   jdouble headingDeg,
+                                                   jdouble speedMps,
+                                                   jboolean valid) {
+    g_engine.setOwnship(static_cast<double>(lat),
+                        static_cast<double>(lon),
+                        static_cast<double>(headingDeg),
+                        static_cast<double>(speedMps),
+                        valid == JNI_TRUE ? true : false);
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetFollowMode(JNIEnv*, jclass, jint mode) {
+    g_engine.setFollowMode(mode == 0
+        ? aviation::core::FollowMode::Off
+        : aviation::core::FollowMode::Follow);
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetOrientationMode(JNIEnv*, jclass, jint mode) {
+    g_engine.setOrientationMode(mode == 0
+        ? aviation::core::OrientationMode::NorthUp
+        : aviation::core::OrientationMode::HeadingUp);
+}
+
+// Telemetry string for the ownship status line. Format:
+//   "ownship: lat, lon  hd=DDD.D°  sp=SSS.SSm/s"
+// Returns "ownship: --" before the first GPS fix lands.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeOwnshipState(JNIEnv* env, jclass) {
+    const aviation::geo::OwnshipState s = g_engine.ownshipState();
+    if (!s.valid) {
+        return env->NewStringUTF("ownship: --");
+    }
+    char buf[160];
+    std::snprintf(buf, sizeof(buf),
+                  "ownship: %.4f, %.4f  hd=%05.1f°  sp=%05.1fm/s",
+                  s.lat, s.lon, s.headingDeg, s.speedMps);
+    return env->NewStringUTF(buf);
+}
+
+// "FOLLOW" when the camera tracks the ownship, "FREE" otherwise.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeFollowMode(JNIEnv* env, jclass) {
+    return env->NewStringUTF(
+        g_engine.followMode() == aviation::core::FollowMode::Follow
+            ? "FOLLOW" : "FREE");
+}
+
+// "HDG" when the map rotates to track the ownship's compass heading,
+// "NORTH" when the map stays north-up.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeOrientationMode(JNIEnv* env, jclass) {
+    return env->NewStringUTF(
+        g_engine.orientationMode() == aviation::core::OrientationMode::HeadingUp
+            ? "HDG" : "NORTH");
 }
 
 } // extern "C"
