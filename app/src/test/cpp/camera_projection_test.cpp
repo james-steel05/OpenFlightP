@@ -130,6 +130,76 @@ int main() {
               "worldToScreen position moved under 90-deg rotation");
     }
 
+    // -------------------------------------------------------------------
+    // Step 12 / Task 4 — worldToScreen precision refinement
+    // -------------------------------------------------------------------
+
+    // (9) worldToScreen produces a consistent east-of-centre projection at
+    //     multiple zooms. The recenter-margin decision (OwnshipTracker:
+    //     snap if outside [margin, W-margin]) must not flip-flop between
+    //     zoom levels when the ownship holds a fixed offset from the
+    //     camera. We assert the projected point lands east of viewport
+    //     centre and within a reasonable vertical band at zooms 9, 11, 13.
+    //     (At higher zoom the renderer draws more world per pixel, so
+    //     the absolute east offset grows; what matters for the recenter
+    //     decision is that the point doesn't collapse to centre or jump
+    //     to the wrong side.)
+    {
+        aviation::geo::Camera zc;
+        zc.lat = -26.1392; zc.lon = 28.2460;
+        zc.width = 1024; zc.height = 768;
+        for (double z : {9.0, 11.0, 13.0}) {
+            zc.zoom = z;
+            zc.headingOffsetRad = 0.0;
+            double sx = 0.0, sy = 0.0;
+            zc.worldToScreen(-26.1392, 28.3460, sx, sy);
+            const double w = static_cast<double>(zc.width);
+            const double h = static_cast<double>(zc.height);
+            const double cx = w / 2.0;
+            const double cy = h / 2.0;
+            // East of centre: must be east of the viewport mid-line.
+            CHECK(sx > cx,
+                  "0.1 deg east point projects east of viewport centre");
+            // And not so far east that it skips the viewport entirely.
+            CHECK(sx < w,
+                  "0.1 deg east point stays inside viewport width");
+            // Vertical: must remain within 50 px of the mid-line so the
+            // recenter margin (48 px) behaves predictably.
+            CHECK(std::fabs(sy - cy) < 50.0,
+                  "0.1 deg east point has no significant vertical offset");
+        }
+    }
+
+    // (10) worldToScreen headingOffsetRad rotates about viewport centre.
+    //      headingOffsetRad = ownship.headingDeg. With heading-up
+    //      semantics, heading = -90 deg (west) means west points up, so
+    //      an east-of-centre point lands south (larger y on screen).
+    //      This is the heading-up invariant the OwnshipTracker relies on.
+    {
+        aviation::geo::Camera rot;
+        rot.lat = -26.1392; rot.lon = 28.2460;
+        rot.zoom = 11.0;
+        rot.width = 1024; rot.height = 768;
+        rot.headingOffsetRad = 0.0;
+        double eastSx = 0.0, eastSy = 0.0;
+        rot.worldToScreen(-26.1392, 28.3460, eastSx, eastSy);
+
+        rot.headingOffsetRad = -1.5707963; // -pi/2 (heading west)
+        double rotSx = 0.0, rotSy = 0.0;
+        rot.worldToScreen(-26.1392, 28.3460, rotSx, rotSy);
+
+        // Heading west: east-of-centre moves to the bottom of the screen
+        // (south, larger y) because "west up" forces east down.
+        CHECK(rotSy > eastSy,
+              "heading west moves east-of-centre point south (larger y)");
+        // A 90-deg rotation must actually move the point — guard
+        // against the no-op code path.
+        const double dx = rotSx - eastSx;
+        const double dy = rotSy - eastSy;
+        CHECK(std::sqrt(dx * dx + dy * dy) > 1.0,
+              "heading west rotation visibly displaces east-of-centre point");
+    }
+
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

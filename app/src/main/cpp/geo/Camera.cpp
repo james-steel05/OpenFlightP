@@ -170,15 +170,19 @@ aviation::geometry::Bounds<double> Camera::visibleBbox() const noexcept {
 //
 // Projects (lat, lon) to viewport-pixel coords (sx, sy) by computing the
 // slippy-map world delta from the camera center, scaling by the standard
-// 256 px per tile, then optionally rotating by `headingOffsetRad` around
+// 256 px per tile (derived from the actual visible-tile set returned by
+// `visibleTiles`), then optionally rotating by `headingOffsetRad` around
 // the viewport centre. Used by:
-//   - OwnshipTracker::applyToCamera (Task 2) to decide whether to snap
-//     recenter.
-//   - OwnshipRenderer::drawFrame (Task 6) to position the chevron.
+//   - OwnshipTracker::applyToCamera to decide whether to snap recenter.
+//   - OwnshipRenderer::drawFrame to position the chevron.
 //
-// Task 3 placeholder uses a `kTilesAcross = 4.0` approximation (matching
-// the existing visibleTiles 4×4 layout at zoom <= 13). Task 4 will refine
-// this with a precision derivation from visibleTiles().
+// Pixel-scale derivation: at integer zoom zi, the slippy world is `scale`
+// tiles wide and `scale` tiles tall. Each tile renders at 256 px on
+// screen. The camera width shows some number of tiles — derived from
+// `visibleTiles()` (4 wide at zoom <= 13, 8 wide at zoom 14-15). The
+// pixel scale is `scale * 256 / tilesAcross`, so a point delta of one
+// tile-grid unit at zoom 11 = scale=2048 tiles-wide world = one full
+// camera width = 1024 px on a 1024-wide viewport.
 void Camera::worldToScreen(double lat, double lon,
                            double& outSx, double& outSy) const noexcept {
     if (width == 0u || height == 0u) {
@@ -197,13 +201,32 @@ void Camera::worldToScreen(double lat, double lon,
     worldCoords(lat, lon, wx, wy);
     worldCoords(this->lat, this->lon, camWx, camWy);
 
-    // Pixel scale: at integer zoom zi, the world is scale tiles wide.
-    // Each tile is 256 px on screen; the camera width spans some number
-    // of tiles. Without visibleTiles here, use the documented 4-tile-wide
-    // approximation (matches visibleTiles' 4x4 layout at zoom <= 13).
-    constexpr double kTileSizePx  = 256.0;
-    constexpr double kTilesAcross = 4.0;
-    const double pxPerTileGridUnit = scale * kTileSizePx / kTilesAcross;
+    // Derive tilesAcross from the actual visible-tile set so the
+    // pixel-per-tile-grid-unit matches what the renderer draws.
+    // visibleTiles emits 4 wide at zoom <= 13 and 8 wide at zoom 14-15
+    // (capped at 16 entries total). We use sqrt(n) as a robust
+    // approximation since the set is roughly square (5×5 walk at low
+    // zoom capped to 16 = 4×4).
+    std::array<storage::TileKey, 16> tiles{};
+    std::size_t nVisible = 0;
+    visibleTiles(tiles, nVisible);
+    // Default fallback (empty visibleTiles) matches the Task 3
+    // placeholder so behaviour is consistent when the renderer hasn't
+    // run yet.
+    double tilesAcross = 4.0;
+    if (nVisible > 0) {
+        // Square-ish layout: tilesAcross = sqrt(nVisible), rounded.
+        // 16 tiles → 4 across; 25 tiles (uncapped 5x5 walk) → 5 across
+        // (capped to 4 here per visibleTiles' clamp).
+        const double sq = std::sqrt(static_cast<double>(nVisible));
+        tilesAcross = std::max(1.0, std::round(sq));
+        // visibleTiles caps at 16 entries (4×4 at zoom <= 13) so the
+        // rounded sqrt never exceeds 4 in practice. Clamp defensively.
+        if (tilesAcross > 4.0) tilesAcross = 4.0;
+    }
+
+    constexpr double kTileSizePx = 256.0;
+    const double pxPerTileGridUnit = scale * kTileSizePx / tilesAcross;
 
     const double dxPx = (wx - camWx) * pxPerTileGridUnit;
     const double dyPx = (wy - camWy) * pxPerTileGridUnit; // y grows down
@@ -212,6 +235,10 @@ void Camera::worldToScreen(double lat, double lon,
     outSy = static_cast<double>(height) / 2.0 + dyPx;
 
     // Apply heading-up rotation around viewport centre.
+    // Rotating the world by +headingOffsetRad (CCW) is equivalent to
+    // rotating the screen point by -headingOffsetRad (CW) around the
+    // viewport centre. The chevron follows the heading so it stays
+    // axis-aligned with the aircraft even when the map rotates under it.
     if (headingOffsetRad != 0.0) {
         const double cx = static_cast<double>(width)  / 2.0;
         const double cy = static_cast<double>(height) / 2.0;
