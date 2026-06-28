@@ -2766,4 +2766,4 @@ Which approach?
 - 3 latent bugs caught by red→green cycle in Tasks 4 and 6 (namespace qualification, vertex labels, arrow clipping).
 - 4 plan errors caught by reviewers + implementer self-checks.
 
-**Total Step 12 commits:** 16
+**Total Step 12 commits:** 17 (range 80a6b06..e7b0ddf; includes the trailing newline fix `2451461`)
