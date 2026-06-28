@@ -166,4 +166,69 @@ aviation::geometry::Bounds<double> Camera::visibleBbox() const noexcept {
     return aviation::geometry::Bounds<double>{minLat, maxLat, minLon, maxLon};
 }
 
+// Step 12 — worldToScreen projection.
+//
+// Projects (lat, lon) to viewport-pixel coords (sx, sy) by computing the
+// slippy-map world delta from the camera center, scaling by the standard
+// 256 px per tile, then optionally rotating by `headingOffsetRad` around
+// the viewport centre. Used by:
+//   - OwnshipTracker::applyToCamera (Task 2) to decide whether to snap
+//     recenter.
+//   - OwnshipRenderer::drawFrame (Task 6) to position the chevron.
+//
+// Task 3 placeholder uses a `kTilesAcross = 4.0` approximation (matching
+// the existing visibleTiles 4×4 layout at zoom <= 13). Task 4 will refine
+// this with a precision derivation from visibleTiles().
+void Camera::worldToScreen(double lat, double lon,
+                           double& outSx, double& outSy) const noexcept {
+    if (width == 0u || height == 0u) {
+        outSx = 0.0;
+        outSy = 0.0;
+        return;
+    }
+    // Tile-grid world coords at integer zoom floor(zoom).
+    int zi = static_cast<int>(zoom);
+    if (zi < 0)  zi = 0;
+    if (zi > 30) zi = 30; // avoid shift overflow
+    const double scale = static_cast<double>(1ULL << zi);
+
+    double wx = 0.0, wy = 0.0;
+    double camWx = 0.0, camWy = 0.0;
+    worldCoords(lat, lon, wx, wy);
+    worldCoords(this->lat, this->lon, camWx, camWy);
+
+    // Pixel scale: at integer zoom zi, the world is scale tiles wide.
+    // Each tile is 256 px on screen; the camera width spans some number
+    // of tiles. Without visibleTiles here, use the documented 4-tile-wide
+    // approximation (matches visibleTiles' 4x4 layout at zoom <= 13).
+    constexpr double kTileSizePx  = 256.0;
+    constexpr double kTilesAcross = 4.0;
+    const double pxPerTileGridUnit = scale * kTileSizePx / kTilesAcross;
+
+    const double dxPx = (wx - camWx) * pxPerTileGridUnit;
+    const double dyPx = (wy - camWy) * pxPerTileGridUnit; // y grows down
+
+    outSx = static_cast<double>(width)  / 2.0 + dxPx;
+    outSy = static_cast<double>(height) / 2.0 + dyPx;
+
+    // Apply heading-up rotation around viewport centre.
+    if (headingOffsetRad != 0.0) {
+        const double cx = static_cast<double>(width)  / 2.0;
+        const double cy = static_cast<double>(height) / 2.0;
+        const double rx = outSx - cx;
+        const double ry = outSy - cy;
+        const double c = std::cos(-headingOffsetRad);
+        const double s = std::sin(-headingOffsetRad);
+        const double rrx = c * rx - s * ry;
+        const double rry = s * rx + c * ry;
+        outSx = cx + rrx;
+        outSy = cy + rry;
+    }
+}
+
+void Camera::setHeadingOffsetDeg(double headingDeg) noexcept {
+    constexpr double kPi = 3.14159265358979323846;
+    headingOffsetRad = headingDeg * (kPi / 180.0);
+}
+
 } // namespace aviation::geo

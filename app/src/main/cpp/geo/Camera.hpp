@@ -1,4 +1,4 @@
-// Camera.hpp — projection math + visible-tile picker (Step 8)
+// Camera.hpp — projection math + visible-tile picker (Step 8, Step 12)
 //
 // Satisfies: requirements_spec.md §3.2 (Bounded Execution Loops)
 //
@@ -63,6 +63,24 @@ struct Camera {
     // apply it. (Step 8 decision: Y-flip is applied at the worldCoords <->
     // tile grid boundary, not at the lat/lon boundary.)
     aviation::geometry::Bounds<double> visibleBbox() const noexcept;
+
+    // Step 12 — ownship projection.
+    //
+    // Heading-up rotation. In radians. 0 = north-up (default). Positive
+    // values rotate the world clockwise so the aircraft heading points up.
+    // Set via setHeadingOffsetDeg() from OwnshipTracker.
+    double headingOffsetRad = 0.0;
+
+    // Project (lat, lon) -> viewport-pixel coords (sx, sy). Used by
+    // OwnshipTracker to decide whether the ownship is on-screen, and
+    // by OwnshipRenderer to position the chevron. Honours headingOffsetRad
+    // so the chevron stays axis-aligned when the world is rotated under it.
+    void worldToScreen(double lat, double lon,
+                       double& outSx, double& outSy) const noexcept;
+
+    // Set heading-up rotation from a heading in degrees. 0 deg = north up,
+    // 90 deg = east up, etc. Internally converts to radians.
+    void setHeadingOffsetDeg(double headingDeg) noexcept;
 };
 
 inline constexpr double kMinZoom = 5.0;
