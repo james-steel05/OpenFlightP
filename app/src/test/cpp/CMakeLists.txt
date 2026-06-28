@@ -70,6 +70,10 @@ set(HOST_SOURCES
     # Step 12 / Task 2 — OwnshipTracker applies follow + orientation
     # transforms to Camera. No GL.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core/OwnshipTracker.cpp"
+    # Step 12 / Task 6 — OwnshipRenderer's GL path is gated by
+    # AVIATION_HOST_BUILD; host build exercises only the chevron +
+    # edge-arrow geometry, verified via the vertexBuf() accessor.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
     # Step 11 / Task 3 — TerrainColormap is header-only.
@@ -342,3 +346,13 @@ add_test(NAME ownship_tracker_smooth_follow_test COMMAND ownship_tracker_smooth_
 add_executable(ownship_tracker_recenter_test ownship_tracker_recenter_test.cpp)
 target_link_libraries(ownship_tracker_recenter_test PRIVATE aviation_host)
 add_test(NAME ownship_tracker_recenter_test COMMAND ownship_tracker_recenter_test)
+
+# Step 12 / Task 6 — OwnshipRenderer chevron buffer assertions (on-screen).
+add_executable(ownship_renderer_draw_chevron_test ownship_renderer_draw_chevron_test.cpp)
+target_link_libraries(ownship_renderer_draw_chevron_test PRIVATE aviation_host)
+add_test(NAME ownship_renderer_draw_chevron_test COMMAND ownship_renderer_draw_chevron_test)
+
+# Step 12 / Task 6 — OwnshipRenderer edge-arrow buffer assertions (off-screen).
+add_executable(ownship_renderer_edge_arrow_test ownship_renderer_edge_arrow_test.cpp)
+target_link_libraries(ownship_renderer_edge_arrow_test PRIVATE aviation_host)
+add_test(NAME ownship_renderer_edge_arrow_test COMMAND ownship_renderer_edge_arrow_test)
