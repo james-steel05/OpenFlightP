@@ -1,7 +1,10 @@
 package com.openflightp;
 
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -9,7 +12,10 @@ import android.content.res.AssetManager;
 import android.view.Surface;
 import android.widget.TextView;
 
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import com.openflightp.databinding.ActivityMainBinding;
+import com.openflightp.ui.LocationProvider;
 
 import java.io.File;
 
@@ -36,6 +42,12 @@ public class MainActivity extends AppCompatActivity {
 
     private static final long OVERLAY_REFRESH_MS = 100L;
 
+    // Step 12 — ownship tracking lifecycle.
+    private static final int REQ_LOCATION = 1001;
+    private LocationProvider locationProvider;
+    private int followMode = 0;       // 0 = Off (FREE), 1 = Follow
+    private int orientationMode = 0;  // 0 = NorthUp, 1 = HeadingUp
+
     private final Runnable overlayTick = new Runnable() {
         @Override
         public void run() {
@@ -50,6 +62,24 @@ public class MainActivity extends AppCompatActivity {
 
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+
+        // Step 12 — wire the ownship toggle buttons. followButton and
+        // orientationButton come from the layout (activity_main.xml).
+        // Follow toggles smooth camera tracking; Orientation toggles
+        // north-up vs heading-up. Label updates run after the listener
+        // fires so the overlay reflects the new state immediately.
+        binding.followButton.setOnClickListener(v -> {
+            followMode = (followMode == 0) ? 1 : 0;
+            nativeSetFollowMode(followMode);
+            updateFollowButtonLabel();
+        });
+        binding.orientationButton.setOnClickListener(v -> {
+            orientationMode = (orientationMode == 0) ? 1 : 0;
+            nativeSetOrientationMode(orientationMode);
+            updateOrientationButtonLabel();
+        });
+        updateFollowButtonLabel();
+        updateOrientationButtonLabel();
 
         // Step 5 mbtiles file — reused by onResume to open the bundled
         // tile database against the native engine.
@@ -158,6 +188,25 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> refreshStatusOverlay());
         }).start();
 
+        // Step 12 — location provider + ownship subscription. Asks for
+        // ACCESS_FINE_LOCATION on first run; once granted, the
+        // LocationProvider subscribes to GPS + network + compass. The
+        // callback (onOwnshipFromGps) forwards each fix to the C++
+        // engine via nativeSetOwnship.
+        if (ContextCompat.checkSelfPermission(this,
+                Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+                new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                             Manifest.permission.ACCESS_COARSE_LOCATION},
+                REQ_LOCATION);
+        } else {
+            if (locationProvider == null) {
+                locationProvider = new LocationProvider(this, this::onOwnshipFromGps);
+            }
+            locationProvider.onResume();
+        }
+
         // Resume the GL render loop.
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onResume();
@@ -193,6 +242,15 @@ public class MainActivity extends AppCompatActivity {
         // Release the bundled MBTiles so its file handle is freed.
         nativeCloseTilesDatabase();
 
+        // Step 12 — tear down the LocationProvider so the GPS + compass
+        // stop firing while the activity is paused, and clear the
+        // ownship state so the chevron doesn't persist a stale fix
+        // across the next resume.
+        if (locationProvider != null) {
+            locationProvider.onPause();
+        }
+        nativeSetOwnship(0.0, 0.0, 0.0, 0.0, false);
+
         super.onPause();
     }
 
@@ -220,6 +278,9 @@ public class MainActivity extends AppCompatActivity {
         final String obst     = nativeObstaclesState();
         final String ter      = nativeTerrainState();
         final String stats    = nativeFrameStats();
+        final String follow   = nativeFollowMode();
+        final String orth     = nativeOrientationMode();
+        final String own      = nativeOwnshipState();
         final boolean showObst = obstaclesLineVisible(obst);
         final boolean showTer  = terrainLineVisible(ter);
         binding.statusOverlay.setText(
@@ -227,7 +288,10 @@ public class MainActivity extends AppCompatActivity {
             "air: "    + air   + "\n" +
             (showObst ? "obst: " + obst + "\n" : "") +
             (showTer  ? "ter: "  + ter  + "\n" : "") +
-            "fs: "     + stats);
+            "fs: "     + stats + "\n" +
+            "follow: " + follow + "\n" +
+            "orth: "   + orth   + "\n" +
+            "own: "    + own);
     }
 
     /**
@@ -276,6 +340,75 @@ public class MainActivity extends AppCompatActivity {
         if (ter.startsWith("terrain: 0 ")) return false;
         if (ter.equals("engine-not-ready")) return false;
         return true;
+    }
+
+    // -------------------------------------------------------------------
+    // Step 12 — ownship tracking helpers
+    // -------------------------------------------------------------------
+
+    /**
+     * Bridge from the {@link LocationProvider} callback to the C++
+     * engine. Called on the main thread by the
+     * {@code LocationManager} when a new GPS fix arrives (or the
+     * compass fires). Heading is -1.0 when unknown; valid is false
+     * before the first fix and after {@link #onPause()} clears state.
+     */
+    private void onOwnshipFromGps(double lat, double lon, double headingDeg,
+                                  double speedMps, boolean valid) {
+        nativeSetOwnship(lat, lon, headingDeg, speedMps, valid);
+    }
+
+    /**
+     * Handle the runtime permission response. On grant, lazily
+     * construct the {@link LocationProvider} and subscribe; on deny,
+     * just refresh the FOLLOW button label so the user sees
+     * "[FOLLOW(noGPS)]".
+     */
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LOCATION) {
+            boolean granted = grantResults.length > 0 &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                if (locationProvider == null) {
+                    locationProvider = new LocationProvider(this, this::onOwnshipFromGps);
+                }
+                locationProvider.onResume();
+            }
+            updateFollowButtonLabel();
+        }
+    }
+
+    /**
+     * Refresh the FOLLOW button label. When GPS permission has not been
+     * granted, the button shows "[FOLLOW(noGPS)]" at 50% alpha and is
+     * otherwise dormant. When permission is granted, the label flips
+     * between "[FREE]" and "[FOLLOW]" based on {@link #followMode}.
+     */
+    private void updateFollowButtonLabel() {
+        boolean hasGps = locationProvider != null && locationProvider.hasPermission();
+        if (!hasGps) {
+            binding.followButton.setText("[FOLLOW(noGPS)]");
+            binding.followButton.setAlpha(0.5f);
+        } else if (followMode == 0) {
+            binding.followButton.setText("[FREE]");
+            binding.followButton.setAlpha(1.0f);
+        } else {
+            binding.followButton.setText("[FOLLOW]");
+            binding.followButton.setAlpha(1.0f);
+        }
+    }
+
+    /**
+     * Refresh the orientation button label. Flips between "[NORTH↑]"
+     * (NorthUp) and "[HDG↑]" (HeadingUp) based on
+     * {@link #orientationMode}.
+     */
+    private void updateOrientationButtonLabel() {
+        binding.orientationButton.setText(orientationMode == 0 ? "[NORTH↑]" : "[HDG↑]");
     }
 
     /**
@@ -491,4 +624,39 @@ public class MainActivity extends AppCompatActivity {
      * Returns "engine-not-ready" if the engine has not been initialized.
      */
     public static native String nativeCameraState();
+
+    // -------------------------------------------------------------------
+    // Step 12 — ownship tracking surface
+    // -------------------------------------------------------------------
+
+    /**
+     * Step 12: forward a new GPS/sensor reading to the C++ engine.
+     * {@code lat} is north-positive (project convention). {@code headingDeg}
+     * is in degrees, 0=N 90=E; -1.0 means unknown. {@code valid} is false
+     * while the GPS has not yet produced a fix and on clear (paused).
+     */
+    public static native void nativeSetOwnship(double lat, double lon,
+                                               double headingDeg, double speedMps,
+                                               boolean valid);
+
+    /**
+     * Step 12: 0 = Off (FREE), 1 = Follow. Toggles the smooth camera
+     * follow + off-screen snap. Called from the [FOLLOW]/[FREE] button.
+     */
+    public static native void nativeSetFollowMode(int mode);
+
+    /**
+     * Step 12: 0 = NorthUp, 1 = HeadingUp. Rotates the map so the
+     * aircraft heading points up on screen. Called from the [HDG↑]/[NORTH↑] button.
+     */
+    public static native void nativeSetOrientationMode(int mode);
+
+    /** Step 12: status string for the {@code own:} overlay line. */
+    public static native String nativeOwnshipState();
+
+    /** Step 12: status string for the {@code follow:} overlay line. */
+    public static native String nativeFollowMode();
+
+    /** Step 12: status string for the {@code orth:} overlay line. */
+    public static native String nativeOrientationMode();
 }
