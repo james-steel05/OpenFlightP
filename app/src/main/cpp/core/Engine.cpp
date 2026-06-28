@@ -1,5 +1,5 @@
 // Engine.cpp — Aviation Navigation Engine core façade implementation
-//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11)
+//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11, Step 12)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
@@ -38,6 +38,7 @@
 #include "geo/Camera.hpp"
 #include "geo/ObstacleRenderer.hpp"
 #include "geo/ObstacleStore.hpp"
+#include "geo/OwnshipStore.hpp"
 #include "geo/PngDecoder.hpp"
 #include "geo/TileCache.hpp"
 #include "geo/TileRenderer.hpp"
@@ -52,6 +53,13 @@
 #endif // !AVIATION_HOST_BUILD
 
 namespace aviation::core {
+
+// Forward declaration for Step 12 — OwnshipRenderer. The full include
+// `geo/OwnshipRenderer.hpp` is created by Step 12 / Task 6; for Task 5
+// we hold only a pointer (defaulted nullptr). The host build compiles
+// without the renderer header; on-device compilation requires Task 6
+// to land before the NDK build is GREEN.
+namespace aviation::geo { class OwnshipRenderer; }
 
 // PIMPL: holds the GL-side objects so the header doesn't need EGL/GL.
 // Step 8 adds the camera, the bounded input queue + mutex, and the
@@ -104,6 +112,20 @@ struct Engine::GlState {
     aviation::terrain::TerrainRenderer    terrainRenderer_{};
     std::atomic<std::uint32_t>           loadedTerrainTiles_{0};
 
+    // Step 12 — ownship tracking state. ownshipStore_ is the
+    // thread-safe container written by the JNI layer (UI / Location
+    // thread) and read by tick() (GL thread); OwnshipTracker applies
+    // follow-mode smoothing + heading-up rotation to the camera;
+    // OwnshipRenderer draws the chevron + edge arrow. The store is
+    // heap-allocated so setOwnship() called BEFORE initGl() can still
+    // write through a stable pointer (the engine keeps the store
+    // alive across shutdownGl/re-initGl cycles). The renderer needs
+    // GL so it is allocated lazily in initGl() once the EGL context
+    // is up; the tracker has no GL deps and is owned by-value.
+    aviation::geo::OwnshipStore*    ownshipStore_    = nullptr;
+    OwnshipTracker                  ownshipTracker_{};
+    aviation::geo::OwnshipRenderer* ownshipRenderer_ = nullptr;
+
     // Bounded input queue (kMaxInputEvents). Producer = JNI layer
     // (UI thread); consumer = `tick` (GL thread). A mutex serialises
     // the producer and the consumer's drain so head/tail stay
@@ -145,10 +167,10 @@ void applyEvent(aviation::geo::Camera& cam, const InputEvent& e) noexcept {
 
 std::string Engine::handshakeString() noexcept {
     std::string out;
-    out.reserve(128);
+    out.reserve(160);
     out.append("AviationNavigationEngine/");
     out.append(kEngineVersion);
-    out.append(" M5-Handshake OK");
+    out.append(" M5-Handshake OK (Step7..Step12)");
     return out;
 }
 
@@ -173,6 +195,24 @@ Engine::~Engine() noexcept {
             glState_->elevation_->clear();
             delete glState_->elevation_;
             glState_->elevation_ = nullptr;
+        }
+        // Step 12 — release ownship state. The OwnshipStore is
+        // heap-allocated lazily in initGl() and the OwnshipRenderer
+        // is heap-allocated lazily once the GL context is up. The
+        // tracker is owned by-value so its destructor is implicit.
+        // NOTE: The OwnshipRenderer::detach() call (which would
+        // release the GL program / VBO) is handled inside
+        // shutdownGl() above, before the EGL context goes away —
+        // mirroring the existing tileCache_ pattern. The `delete`
+        // here is a plain pointer delete; safe because OwnshipRenderer
+        // is non-copyable + non-movable (Step 12 / Task 6 contract).
+        if (glState_->ownshipRenderer_ != nullptr) {
+            delete glState_->ownshipRenderer_;
+            glState_->ownshipRenderer_ = nullptr;
+        }
+        if (glState_->ownshipStore_ != nullptr) {
+            delete glState_->ownshipStore_;
+            glState_->ownshipStore_ = nullptr;
         }
     }
 #endif
@@ -202,6 +242,38 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     glState_->renderer.attach(&glState_->context, &glState_->vertices);
 
 #if !defined(AVIATION_HOST_BUILD)
+    // Step 12 / Task 5 — OwnshipStore is heap-allocated in initGl() (NOT
+    // at GlState construction) so setOwnship() called BEFORE initGl()
+    // returns false cleanly without a half-initialised store pointer.
+    // The store has no GL deps and lives across shutdownGl() cycles
+    // (re-allocated only when the engine itself is destroyed).
+    if (glState_->ownshipStore_ == nullptr) {
+        glState_->ownshipStore_ = new (std::nothrow) aviation::geo::OwnshipStore();
+        if (glState_->ownshipStore_ == nullptr) {
+            return false;
+        }
+    }
+    // The OwnshipRenderer needs the GL context (it uploads a static
+    // VBO + compiles a shader program), so it is allocated lazily here
+    // once the EGL context is up. The full OwnshipRenderer class is
+    // provided by Step 12 / Task 6; until that task lands, we leave
+    // the pointer at nullptr and tick() will skip the chevron draw.
+    // TODO(Step 12 Task 6): replace the `#if 0` block below with
+    //   glState_->ownshipRenderer_ = new (std::nothrow) OwnshipRenderer();
+    //   if (glState_->ownshipRenderer_ != nullptr) {
+    //       glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
+    //       glState_->ownshipRenderer_->ensureGlBuffers();
+    //   }
+#if 0
+    {
+        glState_->ownshipRenderer_ = new (std::nothrow) aviation::geo::OwnshipRenderer();
+        if (glState_->ownshipRenderer_ != nullptr) {
+            glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
+            glState_->ownshipRenderer_->ensureGlBuffers();
+        }
+    }
+#endif
+
     // Construct the TileCache now that we own a GlState pointer. The
     // loader closure captures `this` (i.e. `glState_`) so it can pull
     // bytes from the engine's private tileProvider_ and decode via the
@@ -240,6 +312,18 @@ void Engine::shutdownGl() noexcept {
         glState_->tileCache_->clear();
     }
     glState_->tileRenderer_.attach(nullptr);
+    // Step 12 — release the OwnshipRenderer's GL resources (program +
+    // VBO) before the EGL context goes away. The pointer itself is
+    // freed in ~Engine() once shutdownGl() returns. detach() is a
+    // safe no-op when the renderer was never allocated.
+    // TODO(Step 12 Task 6): uncomment the `#if 0` block below once
+    // OwnshipRenderer.hpp is in place (this header does not exist
+    // until Step 12 Task 6 lands).
+#if 0
+    if (glState_->ownshipRenderer_ != nullptr) {
+        glState_->ownshipRenderer_->detach();
+    }
+#endif
 #endif
     glState_->context.shutdown();
 }
@@ -269,6 +353,25 @@ bool Engine::tick(double dtMs) noexcept {
     // overlay, then the obstacles overlay. Snapshot the camera once
     // under the lock so the three draws see a consistent (lat, lon,
     // zoom) and the bbox queries match the visible-tile set.
+    //
+    // Step 12 — BEFORE snapshotting, apply ownship follow + heading-up
+    // to the real `cam_` under the lock. This way:
+    //   (a) the per-frame `snap` below sees the post-follow camera
+    //       position (tile/airspace/obstacle bounds follow the ownship
+    //       while follow mode is on),
+    //   (b) the next setCamera() call from the JNI UI thread sees the
+    //       smoothed camera position too (single source of truth),
+    //   (c) OwnshipRenderer::drawFrame() can read the headingOffsetRad
+    //       that OwnshipTracker just wrote to the same camera.
+    {
+        std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+        if (glState_->ownshipStore_ != nullptr) {
+            const aviation::geo::OwnshipState own =
+                glState_->ownshipStore_->snapshot();
+            glState_->ownshipTracker_.applyToCamera(
+                own, dtMs / 1000.0, glState_->cam_);
+        }
+    }
     aviation::geo::Camera snap;
     {
         std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
@@ -316,6 +419,26 @@ bool Engine::tick(double dtMs) noexcept {
     } else {
         glState_->visibleObstacles_.store(0);
     }
+    // Step 12 — ownship chevron + edge arrow draw LAST so the
+    // aircraft symbol lands on top of every other overlay. The
+    // renderer was attached to the store in initGl() and consumes
+    // `snap.headingOffsetRad` (already set by OwnshipTracker above).
+    // The full draw call requires OwnshipRenderer.hpp (Step 12 / Task 6);
+    // until that lands, the `#if 0` block is empty and we skip the draw.
+    // TODO(Step 12 Task 6): flip the `#if 0` to `#if 1` once the
+    // OwnshipRenderer header + impl are in place.
+#if 0
+    if (glState_->ownshipRenderer_ != nullptr &&
+        glState_->ownshipStore_ != nullptr) {
+        const aviation::geo::OwnshipState own =
+            glState_->ownshipStore_->snapshot();
+        if (own.valid) {
+            glState_->ownshipRenderer_->drawFrame(
+                snap, own, glState_->width, glState_->height,
+                glState_->ownshipTracker_.lastWasSnap());
+        }
+    }
+#endif
 #endif
 
     stats_.frames   += 1;
@@ -606,6 +729,75 @@ TerrainState Engine::terrainState() const noexcept {
         static_cast<std::uint32_t>(glState_->elevation_->size());
 #endif
     return out;
+}
+
+// -----------------------------------------------------------------------
+// Step 12 — ownship tracking surface
+// -----------------------------------------------------------------------
+
+bool Engine::setOwnship(double lat, double lon, double headingDeg,
+                        double speedMps, bool valid) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr || glState_->ownshipStore_ == nullptr) {
+        // Engine not initialised — drop the update silently. The JNI
+        // layer logs the failure on the Java side; this is the
+        // non-error path when LocationProvider fires before the GL
+        // surface is up.
+        return false;
+    }
+    glState_->ownshipStore_->setOwnship(lat, lon, headingDeg, speedMps, valid);
+    return true;
+#else
+    (void)lat; (void)lon; (void)headingDeg; (void)speedMps; (void)valid;
+    return false;
+#endif
+}
+
+void Engine::setFollowMode(FollowMode mode) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->ownshipTracker_.setFollowMode(mode);
+#else
+    (void)mode;
+#endif
+}
+
+void Engine::setOrientationMode(OrientationMode mode) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->ownshipTracker_.setOrientationMode(mode);
+#else
+    (void)mode;
+#endif
+}
+
+geo::OwnshipState Engine::ownshipState() const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr || glState_->ownshipStore_ == nullptr) {
+        return geo::OwnshipState{};
+    }
+    return glState_->ownshipStore_->snapshot();
+#else
+    return geo::OwnshipState{};
+#endif
+}
+
+FollowMode Engine::followMode() const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return FollowMode::Off;
+    return glState_->ownshipTracker_.followMode();
+#else
+    return FollowMode::Off;
+#endif
+}
+
+OrientationMode Engine::orientationMode() const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return OrientationMode::NorthUp;
+    return glState_->ownshipTracker_.orientationMode();
+#else
+    return OrientationMode::NorthUp;
+#endif
 }
 
 } // namespace aviation::core

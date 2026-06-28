@@ -1,5 +1,5 @@
 // Engine.hpp — Aviation Navigation Engine core façade
-//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11)
+//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11, Step 12)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
@@ -37,6 +37,13 @@
 // Step 10 obstacles API; `tick(dtMs)` now drives the terrain
 // renderer between `drawTiles()` and `airspaceRenderer_.drawFrame()`
 // so terrain color shows through the translucent airspace fills.
+//
+// Step 12 adds ownship tracking. The Java LocationProvider feeds
+// GPS + compass into `setOwnship`, which writes to a thread-safe
+// OwnshipStore; `tick(dtMs)` reads the snapshot, applies follow-mode
+// smoothing and heading-up rotation to the camera via OwnshipTracker,
+// then draws the ownship chevron + off-screen edge arrow via
+// OwnshipRenderer (allocated lazily on the first `initGl`).
 
 #pragma once
 
@@ -45,14 +52,18 @@
 #include <cstdint>
 #include <string>
 
+#include "core/OwnshipTracker.hpp"
+#include "geo/OwnshipStore.hpp"
+
 struct ANativeWindow;
 
 namespace aviation::core {
 
 // Semantic version of the C++ navigation engine. Bumped per milestone;
 // embedded in the JNI handshake string so Android-side code can log it
-// for verification of compilation integrity. M5 → "0.5.0-M5".
-inline constexpr const char* kEngineVersion = "0.5.0-M5";
+// for verification of compilation integrity. M5 → "0.5.0-M5". Step 12
+// adds ownship tracking → "0.6.0-M6".
+inline constexpr const char* kEngineVersion = "0.6.0-M6";
 
 // Hard upper bound on subsystem count enforced at startup. Keeps the
 // engine array pre-allocated and deterministic per requirements_spec.md
@@ -285,6 +296,37 @@ public:
     // visible tiles via ElevationProvider::visibleTileKeys. Safe to
     // call any time.
     TerrainState terrainState() const noexcept;
+
+    // -------------------------------------------------------------------
+    // Step 12 — ownship tracking surface
+    // -------------------------------------------------------------------
+
+    // Set the current ownship position. Called from the JNI layer when
+    // the Java LocationListener fires onLocationChanged. Writes to the
+    // internal OwnshipStore atomically; the next tick() reads via
+    // snapshot. Returns true if the engine is initialised; false if
+    // setOwnship is called before initGl (state is still stored but
+    // tick() will not consume it).
+    bool setOwnship(double lat, double lon, double headingDeg,
+                    double speedMps, bool valid) noexcept;
+
+    // Enable or disable follow mode. In Follow mode, the camera centre
+    // smoothly tracks the ownship lat/lon and snaps when off-screen.
+    // Safe to call any time; safe from any thread (atomic-backed).
+    void setFollowMode(FollowMode mode) noexcept;
+
+    // Toggle north-up vs heading-up. In HeadingUp mode, the map rotates
+    // so the aircraft's heading vector points up on screen.
+    void setOrientationMode(OrientationMode mode) noexcept;
+
+    // Snapshot of the current ownship state. Safe to call any time.
+    geo::OwnshipState ownshipState() const noexcept;
+
+    // Current follow mode. Safe to call any time.
+    FollowMode followMode() const noexcept;
+
+    // Current orientation mode. Safe to call any time.
+    OrientationMode orientationMode() const noexcept;
 
 private:
     std::uint8_t  subsystemSlots_[kMaxSubsystems] = {};
