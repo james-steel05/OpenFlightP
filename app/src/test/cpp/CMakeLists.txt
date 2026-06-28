@@ -65,6 +65,8 @@ set(HOST_SOURCES
     # AVIATION_HOST_BUILD; host build exercises only the zoom-cull +
     # cap logic (and the atlas stubs).
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleRenderer.cpp"
+    # Step 12 / Task 1 — OwnshipStore is thread-safe state only (no GL).
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
     # Step 11 / Task 3 — TerrainColormap is header-only.
@@ -322,3 +324,8 @@ if(MINGW)
     target_link_options(terrain_mesh_build_test PRIVATE -Wl,--stack,16777216)
 endif()
 add_test(NAME terrain_mesh_build_test COMMAND terrain_mesh_build_test)
+
+# Step 12 / Task 1 — OwnshipStore round-trip + concurrent-writer test.
+add_executable(ownship_store_test ownship_store_test.cpp)
+target_link_libraries(ownship_store_test PRIVATE aviation_host)
+add_test(NAME ownship_store_test COMMAND ownship_store_test)
