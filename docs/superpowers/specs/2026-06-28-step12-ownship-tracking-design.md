@@ -358,12 +358,14 @@ void setHeadingOffset(double headingDeg) noexcept {
 }
 ```
 
-All tile rendering, airspace draw, and obstacle draw multiply their world→screen matrix by `RotateZ(-headingOffsetRad)`:
+**Sign convention:** `headingOffsetRad = +headingDeg` (e.g. an aircraft heading east at 90° gets `headingOffsetRad = π/2`). The vertex shader applies `RotateZ(-headingOffsetRad)` so the world rotates *clockwise* by the aircraft's heading — making the aircraft's heading vector point up on screen. All tile rendering, airspace draw, obstacle draw, and terrain draw multiply their world→screen matrix by `RotateZ(-headingOffsetRad)`:
 
 ```glsl
 // shared vertex shader (added to TileRenderer / AirspaceRenderer / ObstacleRenderer / TerrainRenderer)
 vec4 worldPos = u_proj * u_view * vec4(a_pos, 0.0, 1.0);
-// Apply heading-up rotation (only if ownship orientation mode is HeadingUp)
+// Apply heading-up rotation (only if ownship orientation mode is HeadingUp).
+// worldPos is the pre-rotation clip-space position; rotating its xy by
+// -headingOffsetRad makes the heading vector point up on screen.
 if (u_headingUpEnabled != 0) {
     float c = cos(-u_headingOffsetRad);
     float s = sin(-u_headingOffsetRad);
@@ -575,7 +577,7 @@ bool Engine::tick(double dtMs) noexcept {
         OwnshipState ownship = glState_->ownshipStore_->snapshot();
         glState_->ownshipRenderer_->drawFrame(
             camera_, ownship, viewportW_, viewportH_,
-            glState_->ownshipTracker_->lastWasSnap());
+            /*recentered=*/glState_->ownshipTracker_->lastWasSnap());
     }
 
     return true;
