@@ -21,4 +21,33 @@
         android:textSize="11sp"
         android:text="…" />
 
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginTop="56dp"
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/followButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="[FOLLOW]"
+            android:padding="8dp"
+            android:textColor="#FFFFFFFF"
+            android:background="#80000000"
+            android:clickable="true"
+            android:focusable="true" />
+        <TextView
+            android:id="@+id/orientationButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="[NORTH&#8593;]"
+            android:padding="8dp"
+            android:textColor="#FFFFFFFF"
+            android:background="#80000000"
+            android:clickable="true"
+            android:focusable="true"
+            android:layout_marginStart="8dp" />
+    </LinearLayout>
+
 </FrameLayout>
