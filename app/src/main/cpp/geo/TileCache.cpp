@@ -107,18 +107,44 @@ void TileCache::flushReady() noexcept {
         const std::uint32_t tex = uploadTexture(
                 e.key, e.rgba.data(), e.w, e.h);
 
-        Entry en{e.key, tex, {}};
-        lru_.push_front(std::move(en));
-        map_[e.key] = lru_.begin();
-        if (lru_.size() > kMaxCachedTiles) {
-            auto last = std::prev(lru_.end());
-            const std::uint32_t doomed = last->texture;
-            glDeleteTextures(1, &doomed);
-            map_.erase(last->key);
-            lru_.erase(last);
-        }
+        // On-device GL delete. (The host stubs in gl_host_stub.cpp
+        // just track the count, so this is harmless there too.)
+        insertOrReplace(e.key, tex, [](std::uint32_t t) {
+#if !defined(AVIATION_HOST_BUILD)
+            glDeleteTextures(1, &t);
+#else
+            (void)t;
+#endif
+        });
     }
 #endif
+}
+
+void TileCache::insertOrReplace(const storage::TileKey& key,
+                                std::uint32_t texture,
+                                TextureDeleter onDelete) noexcept {
+    // If the key is already in the LRU (e.g. the user panned back to
+    // a previously-fetched tile, or a stale result beat the fresh one
+    // to the drain), free the old GL texture handle before installing
+    // the new one. Without this, every re-fetch leaks one GL texture
+    // and the LRU grows unbounded with dead entries — eventually
+    // starving the GL driver and producing the "tiles flashing" /
+    // "slow loading" symptoms the user reported.
+    auto it = map_.find(key);
+    if (it != map_.end()) {
+        onDelete(it->second->texture);
+        lru_.erase(it->second);
+        map_.erase(it);
+    }
+    Entry en{key, texture, {}};
+    lru_.push_front(std::move(en));
+    map_[key] = lru_.begin();
+    if (lru_.size() > kMaxCachedTiles) {
+        auto last = std::prev(lru_.end());
+        onDelete(last->texture);
+        map_.erase(last->key);
+        lru_.erase(last);
+    }
 }
 
 void TileCache::evictExcept(const std::vector<storage::TileKey>& keep) noexcept {

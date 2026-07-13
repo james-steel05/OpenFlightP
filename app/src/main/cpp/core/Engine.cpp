@@ -162,12 +162,21 @@ struct Engine::GlState {
 namespace {
 
 // Apply one input event to the camera. Caller holds `glState->cameraMutex_`.
-// `tileQueue` (if non-null) gets a generation bump after the event so
-// in-flight tile requests enqueued at the prior generation are dropped
-// at upload time. This is the cheap version of "cancel on panning" —
-// no per-tile fetcher teardown, just a single counter.
+//
+// We do NOT bump the tile-fetch generation on every pan event. A 60 Hz
+// pan would otherwise invalidate all 25 in-flight tiles each frame, so
+// they get dropped at publish time and the user sees a blank map until
+// the next still moment. The in-flight set naturally follows the
+// camera: as the visible 5x5 window shifts, the new tiles are enqueued
+// and the off-screen ones are evicted from the LRU at the cap (64).
+// Tiles that ARE in-flight and get re-needed after a small pan are
+// already enqueued — the dedupe map in TileFetchQueue keeps them alive.
+//
+// The generation is still bumped on a programmatic setCamera (e.g. GPS
+// follow-mode jumping the camera to a new region) — see setCamera().
+// That's the only place a pan "cancels" the old view.
 void applyEvent(aviation::geo::Camera& cam, const InputEvent& e,
-                aviation::geo::TileFetchQueue* tileQueue) noexcept {
+                aviation::geo::TileFetchQueue* /*tileQueue*/) noexcept {
     if (e.kind == InputEvent::Kind::Scroll) {
         // Convert pixel deltas to lat/lon (signed degree space).
         // MapGLSurfaceView applies the per-zoom pixel-to-degree scale
@@ -184,7 +193,6 @@ void applyEvent(aviation::geo::Camera& cam, const InputEvent& e,
         if (cam.zoom < aviation::geo::kMinZoom) cam.zoom = aviation::geo::kMinZoom;
         if (cam.zoom > aviation::geo::kMaxZoom) cam.zoom = aviation::geo::kMaxZoom;
     }
-    if (tileQueue != nullptr) tileQueue->bumpGeneration();
 }
 
 } // namespace

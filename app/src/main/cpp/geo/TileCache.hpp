@@ -85,6 +85,18 @@ public:
     // Total cached texture count (for status display).
     std::size_t size() const noexcept { return lru_.size(); }
 
+    // Insert (or REPLACE if already present) a texture handle for
+    // `key`, evicting the LRU tail if we exceed kMaxCachedTiles.
+    // The `onDelete` callback is invoked with the GL texture handle
+    // of any entry we evict or replace, so the caller can free it.
+    // Public so the LRU-dedupe + eviction contract is testable on
+    // the host build (where the GL upload path in flushReady is a
+    // no-op). Production code should go through flushReady.
+    using TextureDeleter = void(*)(std::uint32_t);
+    void insertOrReplace(const storage::TileKey& key,
+                         std::uint32_t texture,
+                         TextureDeleter onDelete) noexcept;
+
 private:
     struct Entry {
         storage::TileKey        key;

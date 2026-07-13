@@ -35,6 +35,11 @@ int g_failures = 0;
             ++g_failures; \
         } \
     } while (0)
+
+// File-scope counter for the deleter callback. Function pointer
+// (matches TileCache::TextureDeleter) — not a capturing lambda.
+int g_deleteCount = 0;
+void trackDelete(std::uint32_t /*t*/) { ++g_deleteCount; }
 } // namespace
 
 int main() {
@@ -57,6 +62,50 @@ int main() {
     // (3) flushReady on host is a no-op.
     cache.flushReady();
     CHECK(cache.size() == 0, "host flushReady does not change size");
+
+    // (4) LRU insertOrReplace contract: replacing an existing key
+    // must free the old texture handle, not leak it. We track
+    // deletions via a counter callback to verify.
+    g_deleteCount = 0;
+    for (int i = 0; i < 10; ++i) {
+        cache.insertOrReplace(
+            TileKey{11, static_cast<std::uint32_t>(i), 0},
+            /*tex=*/static_cast<std::uint32_t>(1000 + i), &trackDelete);
+    }
+    CHECK(cache.size() == 10, "10 distinct inserts -> size 10");
+    CHECK(g_deleteCount == 0, "no deletions yet (under cap)");
+
+    // Re-insert key 5 with a new texture handle. The OLD handle for
+    // key 5 must be freed (no leak) and size must stay 10.
+    cache.insertOrReplace(TileKey{11, 5, 0}, 9999, &trackDelete);
+    CHECK(cache.size() == 10, "replace keeps size 10");
+    CHECK(g_deleteCount == 1, "old handle was freed on replace");
+
+    // Re-insert the same key 5 again. The handle we just installed
+    // (9999) must be freed.
+    cache.insertOrReplace(TileKey{11, 5, 0}, 7777, &trackDelete);
+    CHECK(cache.size() == 10, "second replace keeps size 10");
+    CHECK(g_deleteCount == 2, "second replace freed the first replace's handle");
+
+    // (5) Eviction at the cap. Insert kMaxCachedTiles + 5 distinct
+    // keys and verify the tail is evicted (oldest first).
+    g_deleteCount = 0;
+    cache.clear();
+    for (int i = 0; i < static_cast<int>(TileCache::kMaxCachedTiles); ++i) {
+        cache.insertOrReplace(
+            TileKey{12, static_cast<std::uint32_t>(i), 0},
+            static_cast<std::uint32_t>(2000 + i), &trackDelete);
+    }
+    CHECK(cache.size() == TileCache::kMaxCachedTiles, "at cap");
+    CHECK(g_deleteCount == 0, "no eviction yet");
+    // Push 5 more (different x's so they don't collide with existing).
+    for (int i = 0; i < 5; ++i) {
+        cache.insertOrReplace(
+            TileKey{12, static_cast<std::uint32_t>(1000 + i), 0},
+            static_cast<std::uint32_t>(3000 + i), &trackDelete);
+    }
+    CHECK(cache.size() == TileCache::kMaxCachedTiles, "still at cap after overflow");
+    CHECK(g_deleteCount == 5, "5 oldest entries evicted");
 
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
