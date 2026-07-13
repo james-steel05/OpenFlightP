@@ -552,7 +552,18 @@ Java_com_openflightp_MainActivity_nativeEnqueueScroll(JNIEnv*, jclass,
     // 2^zi via shift, clamped to [32, 2^15] (the spec range).
     const std::uint32_t worldPx = static_cast<std::uint32_t>(256)
                                   << (zi & 31);
-    const double dLon = static_cast<double>(dx) * 360.0
+    // distanceX is (e1.x - e2.x), so a finger drag to the RIGHT
+    // arrives as NEGATIVE dx in onScroll. The Y path (lat) already
+    // does the "content follows finger" model correctly (finger up
+    // -> content up). For consistency the X path needs the SAME
+    // model: finger right -> content right -> camera moves WEST
+    // (cam.lon decreases) -> content that was east scrolls in
+    // from the right. The default raw conversion would make
+    // cam.lon INCREASE on a right drag (opposite of the Y model),
+    // so we negate the X delta here. (The latitude path is left
+    // unchanged; the user's empirical feedback is that Y is
+    // correct and X is reversed.)
+    const double dLon = -static_cast<double>(dx) * 360.0
                         / static_cast<double>(worldPx);
     const double dLat = static_cast<double>(dy) * 360.0
                         / static_cast<double>(worldPx);
