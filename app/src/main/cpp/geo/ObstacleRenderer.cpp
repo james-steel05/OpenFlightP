@@ -38,7 +38,14 @@ namespace aviation::geo {
 namespace {
 // Zoom-adaptive cutover thresholds (spec §"Zoom-adaptive behavior").
 constexpr double kZoomSkipOverlay  =  8.0;  // below: skip entire layer
-constexpr double kZoomDrawLabels   = 11.0;  // above: also draw labels
+// Labels are intentionally OFF. The label pass renders a placeholder
+// 16x16 ASCII atlas that is just outlined boxes (see
+// ObstacleLabelAtlas::buildPlaceholderAtlas), which the user sees as
+// "strings of black boxes" at high zoom. A real glyph rasterizer is
+// a separate task; until then we suppress the noise by raising the
+// threshold above kMaxZoom. Bump this back to ~11 once a proper
+// atlas lands.
+constexpr double kZoomDrawLabels   = 99.0;  // disabled until real atlas
 
 // Label offset above the dot, in screen pixels (spec §"Zoom-adaptive
 // behavior"). The label rendering converts this to clip space per
@@ -101,24 +108,6 @@ bool ObstacleRenderer::drawFrame(const Camera& camera) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
 
 namespace {
-
-// South Africa operational frame (matches geometry::kSAFrame and the
-// AirspaceRenderer projection so obstacle dots land in the same clip
-// space as the airspace polygons / tile map).
-constexpr double kFrameMinLat = -35.0;
-constexpr double kFrameMaxLat = -22.0;
-constexpr double kFrameMinLon =  16.0;
-constexpr double kFrameMaxLon =  33.0;
-constexpr double kFrameLonSpan = kFrameMaxLon - kFrameMinLon;  // 17.0
-constexpr double kFrameLatSpan = kFrameMaxLat - kFrameMinLat;  // 13.0
-
-float clipX(double lon) noexcept {
-    return static_cast<float>((lon - kFrameMinLon) / kFrameLonSpan * 2.0 - 1.0);
-}
-
-float clipY(double lat) noexcept {
-    return static_cast<float>((lat - kFrameMinLat) / kFrameLatSpan * 2.0 - 1.0);
-}
 
 // Vertex shader for the obstacle dots: pass the clip-space position
 // through to gl_Position; the fragment shader paints the quad solid.
@@ -378,10 +367,14 @@ void ObstacleRenderer::drawDots(const Camera& camera, std::size_t n) noexcept {
     }
     for (std::size_t i = 0; i < n; ++i) {
         const auto& rec = store_->record(ids_[i]);
-        const float cx = clipX(rec.lonDD);
-        // Flip Y so north-positive lat maps to +Y clip space (matches
-        // the slippy inverse projection the tile renderer uses).
-        const float cy = -clipY(rec.latDD);
+        // Camera-relative clip-space projection — keeps obstacle dots
+        // glued to the tile map / airspace polygons as the camera pans
+        // and zooms. The y-flip that was baked into the old SA-frame
+        // mapping is handled inside worldToClip.
+        double cx = 0.0, cy = 0.0;
+        camera.worldToClip(rec.latDD, rec.lonDD, cx, cy);
+        const float fcx = static_cast<float>(cx);
+        const float fcy = static_cast<float>(cy);
         const Rgba8 col = obstacleColor(rec.type);
         if (h.dotColorLoc >= 0) {
             glUniform4f(h.dotColorLoc,
@@ -391,12 +384,12 @@ void ObstacleRenderer::drawDots(const Camera& camera, std::size_t n) noexcept {
         if (h.dotPosLoc < 0) continue;
         // Quad: two triangles, CCW in clip space.
         const float verts[6 * 2] = {
-            cx - halfPxW, cy - halfPxH,
-            cx + halfPxW, cy - halfPxH,
-            cx - halfPxW, cy + halfPxH,
-            cx - halfPxW, cy + halfPxH,
-            cx + halfPxW, cy - halfPxH,
-            cx + halfPxW, cy + halfPxH,
+            fcx - halfPxW, fcy - halfPxH,
+            fcx + halfPxW, fcy - halfPxH,
+            fcx - halfPxW, fcy + halfPxH,
+            fcx - halfPxW, fcy + halfPxH,
+            fcx + halfPxW, fcy - halfPxH,
+            fcx + halfPxW, fcy + halfPxH,
         };
         glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(verts), verts);
         glDrawArrays(GL_TRIANGLES, 0, kDotQuadVerts);
@@ -437,12 +430,15 @@ void ObstacleRenderer::drawLabels(const Camera& camera, std::size_t n) noexcept 
 
     for (std::size_t i = 0; i < n; ++i) {
         const auto& rec = store_->record(ids_[i]);
-        const float cx = clipX(rec.lonDD);
-        const float cy = -clipY(rec.latDD);
+        // Same camera-relative clip-space projection as the dot pass.
+        double cx = 0.0, cy = 0.0;
+        camera.worldToClip(rec.latDD, rec.lonDD, cx, cy);
+        const float fcx = static_cast<float>(cx);
+        const float fcy = static_cast<float>(cy);
         // Label baseline is `kLabelOffsetPxY` pixels ABOVE the dot,
         // i.e. Y - kLabelOffsetPxY in screen coords. We translate that
         // to clip space via pxToClipY.
-        const float baselineY = cy + kLabelOffsetPxY * pxToClipY;
+        const float baselineY = fcy + kLabelOffsetPxY * pxToClipY;
 
         const auto& id = rec.id;
         const std::size_t idLen = std::min(id.size(),
@@ -470,7 +466,7 @@ void ObstacleRenderer::drawLabels(const Camera& camera, std::size_t n) noexcept 
             // The character at index `c` is offset `c * kGlyphPx` pixels
             // to the right of the baseline. Center the label horizontally
             // on the dot by subtracting (idLen - 1) * kGlyphPx / 2.
-            const float charCenterX = cx +
+            const float charCenterX = fcx +
                 (static_cast<float>(c) -
                  (static_cast<float>(idLen) - 1.0f) * 0.5f) *
                 kGlyphPx * pxToClipX;
