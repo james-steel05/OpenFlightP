@@ -44,6 +44,12 @@
 // smoothing and heading-up rotation to the camera via OwnshipTracker,
 // then draws the ownship chevron + off-screen edge arrow via
 // OwnshipRenderer (allocated lazily on the first `initGl`).
+//
+// Step 13 adds the async tile-fetch worker. `setCamera` / `enqueueInput`
+// bump a `cameraGeneration_` counter; in-flight tile requests with an
+// older generation are dropped at upload time so panning never shows
+// stale tiles from a previous direction. The worker thread is owned
+// by GlState and started in `initGl`.
 
 #pragma once
 
@@ -56,6 +62,16 @@
 #include "geo/OwnshipStore.hpp"
 
 struct ANativeWindow;
+
+namespace aviation::storage {
+class OfflineStore;
+class SessionCache;
+class NetworkFetcher;
+} // namespace aviation::storage
+
+namespace aviation::geo {
+class AirspaceStore;
+} // namespace aviation::geo
 
 namespace aviation::core {
 
@@ -186,8 +202,21 @@ public:
     bool isGlReady() const noexcept;
 
     // -------------------------------------------------------------------
-    // Step 8 — visible-tile map surface
+    // Pending-payload deferred-loading mechanism.
+    //
+    // When a dataset is loaded before initGl completes (during the
+    // onCreate/onResume window before the GL context exists), we cache
+    // the text here. The next tick() detects non-null pending text and
+    // loads it into the store before drawing. This eliminates the
+    // timing dependency between JNI load calls and GL init.
     // -------------------------------------------------------------------
+
+    /// Cached OpenAIR text from nativeOpenAirspacesDatabase. Loaded by
+    /// tick() when glState_ first becomes ready.
+    std::string pendingAirspaceText_;
+
+    /// Cached SACAA CSV text from nativeOpenObstaclesDatabase.
+    std::string pendingObstacleText_;
 
     // Replace the camera state (lat / lon / zoom). Thread-safe via
     // `cameraMutex_` (acquired briefly). Out-of-range zoom is clamped
@@ -202,11 +231,27 @@ public:
     // Snapshot the camera state. Thread-safe via `cameraMutex_`.
     CameraState cameraState() const noexcept;
 
+    // Convert a viewport pixel coordinate to lat/lon. Inverts the
+    // Camera::worldToScreen projection so the Java UI can convert a
+    // screen tap (x, y) to geographic coordinates. Used by the
+    // regional-download bounding-box UI to map the two drag corners
+    // to (minLat, minLon, maxLat, maxLon) for nativeDownloadRegion.
+    void screenToLatLon(double sx, double sy,
+                        double& outLat, double& outLon) const noexcept;
+
     // Open a local MBTiles file as the bundled tile source. Wires the
     // engine's private `tileProvider_` against the local store only
     // (no session cache, no network — the bundled path is offline-only).
     // Returns false if the file cannot be opened.
     bool openTilesDatabase(const std::string& mbtilesPath) noexcept;
+
+    // Wire the engine's private tileProvider_ to the three storage
+    // backends. Called by the JNI layer after openOfflineStore,
+    // openSessionCache, and setHttpClient so the tile cache can use
+    // the network even when no bundled MBTiles is present.
+    void setTileBackends(aviation::storage::OfflineStore*    offline,
+                         aviation::storage::SessionCache*     cache,
+                         aviation::storage::NetworkFetcher*   network) noexcept;
 
     // Close the bundled tile source and release all cached GL
     // textures. Safe to call when the database was never opened.
@@ -340,6 +385,29 @@ private:
     // store / renderer.
     struct GlState;
     GlState*      glState_ = nullptr;
+
+    // Saved ANativeWindow from the first initGl call (w=0,h=0). Used
+    // by the subsequent initGl call from nativeResizeGl to create the
+    // actual EGL window surface with real pixel dimensions.
+    ANativeWindow* savedWindow_ = nullptr;
+
+    // Saved tile backend pointers. When setTileBackends is called before
+    // initGl (glState_ is null), we cache the pointers here. When
+    // initGl runs, it attaches them to tileProvider_.
+    aviation::storage::OfflineStore*   savedOffline_ = nullptr;
+    aviation::storage::SessionCache*   savedCache_   = nullptr;
+    aviation::storage::NetworkFetcher* savedNetwork_ = nullptr;
+
+    // Pending camera values. When setCamera is called before initGl
+    // (the JNI UI thread often runs setCamera during onResume before
+    // the GL surface is sized), we cache the values here and apply
+    // them when initGl creates the glState_. Without this, the
+    // camera would keep its struct default (Hartbeespoort @ zoom 10)
+    // and any zoom override would be silently dropped.
+    bool   pendingCameraSet_  = false;
+    double pendingCameraLat_  = 0.0;
+    double pendingCameraLon_  = 0.0;
+    double pendingCameraZoom_ = 0.0;
 };
 
 } // namespace aviation::core

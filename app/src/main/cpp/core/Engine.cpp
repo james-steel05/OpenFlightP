@@ -17,6 +17,13 @@
 #include "core/Engine.hpp"
 
 #include "core/RenderContext.hpp"
+
+#if defined(AVIATION_HOST_BUILD)
+#include "test_helpers.hpp"
+#endif
+#if !defined(AVIATION_HOST_BUILD)
+#include <android/log.h>
+#endif
 #include "core/Renderer.hpp"
 #include "core/VertexBuffer.hpp"
 
@@ -42,13 +49,24 @@
 #include "geo/OwnshipStore.hpp"
 #include "geo/PngDecoder.hpp"
 #include "geo/TileCache.hpp"
+#include "geo/TileFetchQueue.hpp"
+#include "geo/TileFetchWorker.hpp"
 #include "geo/TileRenderer.hpp"
 
 #include "terrain/ElevationProvider.hpp"
 #include "terrain/TerrainRenderer.hpp"
 
 #include "storage/OfflineStore.hpp"
+#include "storage/SessionCache.hpp"
 #include "storage/TileProvider.hpp"
+
+// Global tile backend singletons declared in native-lib.cpp.
+// These are set up in onCreate (openOfflineStore, openSessionCache,
+// setHttpClient) before initGl is called, so they are valid for the
+// entire lifetime of the engine.
+extern aviation::storage::OfflineStore    g_offlineStore;
+extern aviation::storage::SessionCache    g_sessionCache;
+extern aviation::storage::NetworkFetcher  g_networkFetcher;
 
 #include "geometry/WebMercator.hpp"
 #endif // !AVIATION_HOST_BUILD
@@ -73,9 +91,16 @@ struct Engine::GlState {
     aviation::geo::PngDecoder            decoder_{};
     aviation::storage::OfflineStore      tileStore_{};
     aviation::storage::TileProvider      tileProvider_{};
+    // Step 13 — async tile fetch. The queue is the GL/worker bridge;
+    // the worker is the off-GL-thread that drains it. The TileCache
+    // holds a non-owning pointer to the queue (constructed in initGl
+    // after we own a GlState pointer) and never touches the worker
+    // directly. The camera generation is bumped on every setCamera /
+    // applyEvent so panning-cancelled entries are dropped at upload.
+    aviation::geo::TileFetchQueue*       tileQueue_   = nullptr;
+    aviation::geo::TileFetchWorker*      tileWorker_  = nullptr;
     // TileCache is constructed lazily in `initGl` after the GL context
-    // is up. The lambda captures `&tileStore_`, `&tileProvider_`,
-    // `&decoder_` by reference through `this`.
+    // is up. The cache takes a pointer to tileQueue_ + decoder_.
     aviation::geo::TileCache*            tileCache_   = nullptr;
     aviation::geo::TileRenderer          tileRenderer_{};
 
@@ -137,7 +162,12 @@ struct Engine::GlState {
 namespace {
 
 // Apply one input event to the camera. Caller holds `glState->cameraMutex_`.
-void applyEvent(aviation::geo::Camera& cam, const InputEvent& e) noexcept {
+// `tileQueue` (if non-null) gets a generation bump after the event so
+// in-flight tile requests enqueued at the prior generation are dropped
+// at upload time. This is the cheap version of "cancel on panning" —
+// no per-tile fetcher teardown, just a single counter.
+void applyEvent(aviation::geo::Camera& cam, const InputEvent& e,
+                aviation::geo::TileFetchQueue* tileQueue) noexcept {
     if (e.kind == InputEvent::Kind::Scroll) {
         // Convert pixel deltas to lat/lon (signed degree space).
         // MapGLSurfaceView applies the per-zoom pixel-to-degree scale
@@ -154,6 +184,7 @@ void applyEvent(aviation::geo::Camera& cam, const InputEvent& e) noexcept {
         if (cam.zoom < aviation::geo::kMinZoom) cam.zoom = aviation::geo::kMinZoom;
         if (cam.zoom > aviation::geo::kMaxZoom) cam.zoom = aviation::geo::kMaxZoom;
     }
+    if (tileQueue != nullptr) tileQueue->bumpGeneration();
 }
 
 } // namespace
@@ -173,10 +204,25 @@ Engine::Engine() noexcept = default;
 Engine::~Engine() noexcept {
     shutdownGl();
 #if !defined(AVIATION_HOST_BUILD)
-    // Tear down the TileCache first so its GL textures are released
-    // before the EGL context goes away (TileCache::clear() runs the
-    // host_gl stubs on the host build, real GL on device).
     if (glState_ != nullptr) {
+        // Step 13 — stop the tile-fetch worker BEFORE freeing the
+        // queue it drains. The worker holds a raw pointer to the
+        // queue, so deleting the queue while the worker is mid-call
+        // is a use-after-free. requestStop() sets the stop flag and
+        // join() blocks until the worker has exited its run loop.
+        if (glState_->tileWorker_ != nullptr) {
+            glState_->tileWorker_->requestStop();
+            glState_->tileWorker_->join();
+            delete glState_->tileWorker_;
+            glState_->tileWorker_ = nullptr;
+        }
+        if (glState_->tileQueue_ != nullptr) {
+            delete glState_->tileQueue_;
+            glState_->tileQueue_ = nullptr;
+        }
+        // Tear down the TileCache first so its GL textures are released
+        // before the EGL context goes away (TileCache::clear() runs the
+        // host_gl stubs on the host build, real GL on device).
         if (glState_->tileCache_ != nullptr) {
             glState_->tileCache_->clear();
             delete glState_->tileCache_;
@@ -220,9 +266,16 @@ bool Engine::isGlReady() const noexcept {
 
 bool Engine::initGl(std::uint32_t width, std::uint32_t height,
                     ANativeWindow* nativeWindow) noexcept {
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                        "initGl ENTRY: w=%u h=%u win=%p",
+                        width, height, (void*)nativeWindow);
     if (glState_ == nullptr) {
         glState_ = new (std::nothrow) GlState();
-        if (glState_ == nullptr) return false;
+        if (glState_ == nullptr) {
+            __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                                "initGl: GlState allocation failed");
+            return false;
+        }
     }
     glState_->width  = width;
     glState_->height = height;
@@ -230,9 +283,27 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     glState_->cam_.width  = width;
     glState_->cam_.height = height;
 #endif
-    if (!glState_->context.init(width, height, nativeWindow)) {
+    // When either dimension is 0 (first call before the surface has real
+    // pixels), skip ALL EGL setup entirely. The context was never initialized
+    // (display_=0, isValid()=false), so we simply save the window and
+    // return. The subsequent resize call will do the full init from a clean
+    // state. We return true so nativeInitGl returns true and the latch
+    // counts down, and so isGlReady() is true when resizeGl calls initGl.
+    if (width == 0 || height == 0) {
+        savedWindow_ = nativeWindow; // save for resize
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                            "initGl: zero-dim defer to resize");
+        return true;
+    }
+    // Use the saved window if none was passed (resize path).
+    ANativeWindow* win = nativeWindow != nullptr ? nativeWindow : savedWindow_;
+    if (!glState_->context.init(width, height, win)) {
+        __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                            "initGl: context.init FAILED");
         return false;
     }
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                        "initGl: context.init OK");
     glState_->renderer.attach(&glState_->context, &glState_->vertices);
 
 #if !defined(AVIATION_HOST_BUILD)
@@ -244,8 +315,12 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     if (glState_->ownshipStore_ == nullptr) {
         glState_->ownshipStore_ = new (std::nothrow) aviation::geo::OwnshipStore();
         if (glState_->ownshipStore_ == nullptr) {
+            __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                                "initGl: ownshipStore_ allocation FAILED");
             return false;
         }
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                            "initGl: ownshipStore_ allocated");
     }
     // The OwnshipRenderer needs the GL context (it uploads a static
     // VBO + compiles a shader program), so it is allocated lazily here
@@ -261,30 +336,77 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     }
 
     // Construct the TileCache now that we own a GlState pointer. The
-    // loader closure captures `this` (i.e. `glState_`) so it can pull
-    // bytes from the engine's private tileProvider_ and decode via the
-    // engine's stateless decoder_. GlState is heap-allocated and never
-    // moved, so the capture remains valid for the engine's lifetime.
+    // cache holds a non-owning pointer to the queue + decoder; the
+    // worker drives the queue. GlState is heap-allocated and never
+    // moved, so the pointers remain valid for the engine's lifetime.
     if (glState_->tileCache_ == nullptr) {
-        auto loader = [s = glState_](
-                const aviation::storage::TileKey& key,
-                std::vector<std::uint8_t>& rgba,
-                std::uint32_t& w, std::uint32_t& h) -> bool {
-            const auto blob = s->tileProvider_.fetch(key);
-            if (blob.bytes.empty()) return false;
-            return s->decoder_.decode(blob.bytes.data(),
-                                      blob.bytes.size(),
-                                      rgba, w, h);
-        };
+        // Attach the backends that were cached before initGl (called from
+        // onCreate when glState_ was null). If already attached (e.g. from
+        // a subsequent onResume), attach is idempotent.
+        if (savedOffline_ != nullptr || savedCache_ != nullptr || savedNetwork_ != nullptr) {
+            glState_->tileProvider_.attach(savedOffline_, savedCache_, savedNetwork_);
+            savedOffline_ = nullptr;
+            savedCache_   = nullptr;
+            savedNetwork_ = nullptr;
+        }
+        // Step 13 — construct the queue + worker once. The worker is
+        // single-threaded; it drains the queue, fetches via the
+        // engine's tileProvider_, and publishes decoded RGBA back to
+        // the queue. The cache then uploads whatever is ready on
+        // each frame via flushReady().
+        if (glState_->tileQueue_ == nullptr) {
+            glState_->tileQueue_ = new (std::nothrow) aviation::geo::TileFetchQueue();
+            if (glState_->tileQueue_ == nullptr) {
+                return false;
+            }
+        }
+        if (glState_->tileWorker_ == nullptr) {
+            glState_->tileWorker_ = new (std::nothrow) aviation::geo::TileFetchWorker();
+            if (glState_->tileWorker_ == nullptr) {
+                return false;
+            }
+            if (!glState_->tileWorker_->start(
+                        glState_->tileQueue_, &glState_->decoder_)) {
+                // start() returns false if the queue or decoder is
+                // null. We just allocated both, so the only other way
+                // for this to fail is OOM. Drop the worker; the cache
+                // still works (it just enqueues forever and the GL
+                // thread sees only 0-handle misses).
+                delete glState_->tileWorker_;
+                glState_->tileWorker_ = nullptr;
+            }
+        }
         glState_->tileCache_ =
-            new (std::nothrow) aviation::geo::TileCache(std::move(loader));
+            new (std::nothrow) aviation::geo::TileCache(
+                glState_->tileQueue_, &glState_->decoder_);
         if (glState_->tileCache_ == nullptr) {
             return false;
         }
         glState_->tileRenderer_.attach(glState_->tileCache_);
     }
+
+    // Apply the pending camera values if setCamera was called before
+    // initGl (the JNI UI thread often runs setCamera during onResume
+    // before the GL surface is sized). Without this, the camera would
+    // keep its struct default (Hartbeespoort @ zoom 10) and any zoom
+    // override would be silently dropped.
+    if (pendingCameraSet_) {
+        glState_->cam_.lat  = pendingCameraLat_;
+        glState_->cam_.lon  = pendingCameraLon_;
+        glState_->cam_.zoom = pendingCameraZoom_;
+        // Clamp latitude to Mercator valid range; zoom to [kMinZoom, kMaxZoom].
+        if (glState_->cam_.lat >  85.0) glState_->cam_.lat =  85.0;
+        if (glState_->cam_.lat < -85.0) glState_->cam_.lat = -85.0;
+        if (glState_->cam_.zoom < aviation::geo::kMinZoom)
+            glState_->cam_.zoom = aviation::geo::kMinZoom;
+        if (glState_->cam_.zoom > aviation::geo::kMaxZoom)
+            glState_->cam_.zoom = aviation::geo::kMaxZoom;
+        pendingCameraSet_ = false;
+    }
 #endif // !AVIATION_HOST_BUILD
 
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                        "initGl: FULL INIT COMPLETE");
     stats_ = FrameStats{};
     return true;
 }
@@ -298,6 +420,16 @@ void Engine::shutdownGl() noexcept {
         glState_->tileCache_->clear();
     }
     glState_->tileRenderer_.attach(nullptr);
+    // Step 13 — stop the tile-fetch worker. The worker might be
+    // mid-call into the Java HttpClient; requestStop just sets the
+    // stop flag, the worker checks `stopped()` at the top of its
+    // loop. join() blocks until it exits. We do this BEFORE the EGL
+    // context goes away so any in-flight JNI call completes on a
+    // valid JNIEnv (the worker attached the thread at start).
+    if (glState_->tileWorker_ != nullptr) {
+        glState_->tileWorker_->requestStop();
+        glState_->tileWorker_->join();
+    }
     // Step 12 — release the OwnshipRenderer's GL resources (program +
     // VBO) before the EGL context goes away. The pointer itself is
     // freed in ~Engine() once shutdownGl() returns. detach() is a
@@ -313,6 +445,22 @@ bool Engine::tick(double dtMs) noexcept {
     if (!isGlReady()) return false;
 
 #if !defined(AVIATION_HOST_BUILD)
+    // Flush any pending dataset texts that arrived before initGl completed.
+    // When glState_ is still null the JNI layer cached the text; the next
+    // tick after initGl drains the cache so the renderer sees the data.
+    if (!pendingAirspaceText_.empty() && glState_ != nullptr) {
+        glState_->airspaceStore_.loadFromText(pendingAirspaceText_);
+        glState_->airspaceRenderer_.attach(&glState_->airspaceStore_);
+        glState_->visibleAirspaces_.store(0);
+        pendingAirspaceText_.clear();
+    }
+    if (!pendingObstacleText_.empty() && glState_ != nullptr) {
+        glState_->obstacleStore_.loadFromText(pendingObstacleText_);
+        glState_->obstacleRenderer_.attach(&glState_->obstacleStore_);
+        glState_->visibleObstacles_.store(0);
+        pendingObstacleText_.clear();
+    }
+
     // Drain the input queue under the camera mutex (the queue shares
     // the lock with the camera fields). Bound by kMaxInputEvents to
     // keep the per-tick cost deterministic (DO-178C §3.2).
@@ -322,7 +470,12 @@ bool Engine::tick(double dtMs) noexcept {
         while (drained < kMaxInputEvents &&
                glState_->inputTail_ != glState_->inputHead_) {
             const InputEvent& ev = glState_->inputQueue_[glState_->inputTail_];
-            applyEvent(glState_->cam_, ev);
+            // Step 13 — pass the tile queue so applyEvent can bump the
+            // camera generation. Bumping on every event keeps the
+            // ready queue lean: a flurry of small pans (typical of
+            // finger drags) only uploads tiles for the most recent
+            // direction.
+            applyEvent(glState_->cam_, ev, glState_->tileQueue_);
             glState_->inputTail_ = (glState_->inputTail_ + 1) % kMaxInputEvents;
             ++drained;
         }
@@ -479,7 +632,15 @@ bool Engine::drawTiles() noexcept {
 
 void Engine::setCamera(double lat, double lon, double zoom) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
-    if (glState_ == nullptr) return;
+    if (glState_ == nullptr) {
+        // Cache the camera values — they'll be applied when initGl
+        // creates glState_->cam_ (after the GL context is up).
+        pendingCameraSet_  = true;
+        pendingCameraLat_  = lat;
+        pendingCameraLon_  = lon;
+        pendingCameraZoom_ = zoom;
+        return;
+    }
     std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
     glState_->cam_.lat  = lat;
     glState_->cam_.lon  = lon;
@@ -491,6 +652,14 @@ void Engine::setCamera(double lat, double lon, double zoom) noexcept {
         glState_->cam_.zoom = aviation::geo::kMinZoom;
     if (glState_->cam_.zoom > aviation::geo::kMaxZoom)
         glState_->cam_.zoom = aviation::geo::kMaxZoom;
+    // Step 13 — bump the camera generation so any in-flight tile
+    // requests enqueued at the prior camera position are dropped at
+    // upload time. (The JNI layer calls setCamera from setLocation /
+    // onResume; without the bump the worker could deliver tiles for
+    // a previous position into the current view.)
+    if (glState_->tileQueue_ != nullptr) {
+        glState_->tileQueue_->bumpGeneration();
+    }
 #else
     (void)lat; (void)lon; (void)zoom;
 #endif
@@ -529,6 +698,24 @@ CameraState Engine::cameraState() const noexcept {
     return out;
 }
 
+void Engine::screenToLatLon(double sx, double sy,
+                            double& outLat, double& outLon) const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) {
+        outLat = 0.0;
+        outLon = 0.0;
+        return;
+    }
+    std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+    glState_->cam_.screenToLatLon(sx, sy, outLat, outLon);
+#else
+    (void)sx;
+    (void)sy;
+    outLat = 0.0;
+    outLon = 0.0;
+#endif
+}
+
 bool Engine::openTilesDatabase(const std::string& mbtilesPath) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (glState_ == nullptr) return false;
@@ -553,6 +740,22 @@ void Engine::closeTilesDatabase() noexcept {
         glState_->tileCache_->clear();
     }
     glState_->tileStore_.close();
+#endif
+}
+
+void Engine::setTileBackends(aviation::storage::OfflineStore*    offline,
+                             aviation::storage::SessionCache*     cache,
+                             aviation::storage::NetworkFetcher*   network) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) {
+        // Cache the pointers — they'll be attached when initGl creates
+        // tileProvider_ (after the GL context is up).
+        savedOffline_ = offline;
+        savedCache_   = cache;
+        savedNetwork_ = network;
+        return;
+    }
+    glState_->tileProvider_.attach(offline, cache, network);
 #endif
 }
 
@@ -584,12 +787,14 @@ bool Engine::openAirspacesDatabase(const std::string& assetPath) noexcept {
 
 bool Engine::openAirspacesDatabaseFromText(const std::string& text) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
-    if (glState_ == nullptr) return false;
+    // If glState_ is not ready yet, cache the text for tick() to flush.
+    // This decouples the JNI load call (on the UI thread) from the
+    // GL init (on the GL thread) — no CountDownLatch needed.
+    if (glState_ == nullptr) {
+        pendingAirspaceText_ = text;
+        return true;
+    }
     if (!glState_->airspaceStore_.loadFromText(text)) return false;
-    // Same wiring as openAirspacesDatabase(path): attach the renderer to
-    // the engine's private store and reset the visible counter so the
-    // status overlay reports the new dataset's visible count on the
-    // next tick.
     glState_->airspaceRenderer_.attach(&glState_->airspaceStore_);
     glState_->visibleAirspaces_.store(0);
     return true;
@@ -624,7 +829,11 @@ AirspacesState Engine::airspacesState() const noexcept {
 
 bool Engine::openObstaclesDatabaseFromText(const std::string& text) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
-    if (glState_ == nullptr) return false;
+    // If glState_ is not ready yet, cache the text for tick() to flush.
+    if (glState_ == nullptr) {
+        pendingObstacleText_ = text;
+        return true;
+    }
     if (!glState_->obstacleStore_.loadFromText(text)) return false;
     // Wire the renderer against the engine's private store. The renderer
     // does NOT own the store — when closeObstaclesDatabase() runs we

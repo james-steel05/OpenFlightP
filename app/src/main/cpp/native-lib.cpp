@@ -69,17 +69,31 @@
 #include "storage/SessionCache.hpp"
 #include "storage/TileProvider.hpp"
 
+// Step 13 — the OfflineStore, SessionCache, and NetworkFetcher are
+// referenced from the async tile-fetch worker thread (TileFetchWorker.cpp)
+// which lives in a different translation unit. They must therefore have
+// external linkage (file-scope, not anonymous-namespace) so the linker
+// can resolve them. The other process-wide singletons (TileProvider,
+// CacheManager, the engine façade, the ANativeWindow handle) stay
+// inside the anonymous namespace below because they are only used by
+// the JNI handlers in this file.
+aviation::storage::OfflineStore    g_offlineStore;
+aviation::storage::SessionCache    g_sessionCache;
+aviation::storage::NetworkFetcher  g_networkFetcher;
+
 namespace {
 
 // Android log tag for native-side diagnostics.
 constexpr const char* kLogTag = "AviationEngineJNI";
 
+// Cached ANativeWindow handle from the first initGl (w=0,h=0). Used by
+// the subsequent initGl call from nativeResizeGl to create the actual
+// EGL window surface with real pixel dimensions.
+ANativeWindow* g_savedNativeWindow = nullptr;
+
 // Process-wide storage backends. Their lifetime is exactly the process
 // lifetime: they are constructed lazily by their first attach/open
 // call and stay alive until the JVM unloads the library.
-aviation::storage::OfflineStore    g_offlineStore;
-aviation::storage::SessionCache    g_sessionCache;
-aviation::storage::NetworkFetcher  g_networkFetcher;
 aviation::storage::TileProvider    g_tileProvider;
 aviation::storage::CacheManager    g_cacheManager;
 
@@ -169,7 +183,21 @@ Java_com_openflightp_MainActivity_nativeOpenSessionCache(JNIEnv* env, jclass, js
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
-// Fetch a tile. Returns null on miss at every routing level.
+// Wire the global tile provider AND the engine's internal tileProvider_
+// to the three storage backends. Must be called AFTER
+// nativeOpenOfflineStore, nativeOpenSessionCache, and nativeSetHttpClient.
+// The engine's tileProvider_ inside glState_ is separate from the global
+// g_tileProvider — both must be wired independently.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetTileBackends(JNIEnv*, jclass) {
+    g_tileProvider.attach(&g_offlineStore, &g_sessionCache, &g_networkFetcher);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeSetTileBackends: g_tileProvider wired");
+    g_engine.setTileBackends(&g_offlineStore, &g_sessionCache, &g_networkFetcher);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeSetTileBackends: engine setTileBackends done");
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_openflightp_MainActivity_nativeFetchTile(JNIEnv* env, jclass, jint z, jint x, jint y) {
     if (z < 0 || z > 22 || x < 0 || y < 0) return nullptr;
@@ -396,20 +424,50 @@ Java_com_openflightp_MainActivity_nativeInitGl(JNIEnv* env, jclass,
     if (surface != nullptr) {
         win = ANativeWindow_fromSurface(env, surface);
     }
-    return g_engine.initGl(static_cast<std::uint32_t>(width),
+    // Cache the window handle — but ONLY used as a fallback in nativeResizeGl.
+    // In nativeInitGl we do NOT call g_engine.initGl (dimensions are 0), so
+    // saving the window here is only for the subsequent resize call.
+    if (win != nullptr) {
+        if (g_savedNativeWindow != nullptr) {
+            ANativeWindow_release(g_savedNativeWindow);
+        }
+        g_savedNativeWindow = win;
+    }
+    const bool ok = g_engine.initGl(static_cast<std::uint32_t>(width),
                             static_cast<std::uint32_t>(height),
-                            win) ? JNI_TRUE : JNI_FALSE;
+                            win);
+    __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR,
+                        kLogTag, "nativeInitGl: engine.initGl returned %s",
+                        ok ? "true" : "false");
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
-// Resize the viewport. No-op if the engine has no GL.
+// Resize the viewport. On first call (after the zero-dim initGl), this
+// actually creates the EGL surface and completes GL setup.
+// Java side passes the Surface so we can get the ANativeWindow.
 JNIEXPORT void JNICALL
-Java_com_openflightp_MainActivity_nativeResizeGl(JNIEnv*, jclass,
-                                                 jint width, jint height) {
-    if (!g_engine.isGlReady()) return;
-    // EGL surface is already the right size when ANativeWindow is
-    // updated by the SurfaceHolder; the viewport is what matters.
-    glViewport(0, 0, static_cast<GLsizei>(width),
-               static_cast<GLsizei>(height));
+Java_com_openflightp_MainActivity_nativeResizeGl(JNIEnv* env, jclass,
+                                                 jint width, jint height,
+                                                 jobject surface) {
+    if (surface == nullptr) return;
+    // Get a fresh handle from the current surface.
+    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
+    if (win == nullptr) return;
+    // Release any stale window we were holding.
+    if (g_savedNativeWindow != nullptr) {
+        ANativeWindow_release(g_savedNativeWindow);
+    }
+    g_savedNativeWindow = win;
+    // Try to init (or re-init) the GL context.
+    // On the first call with real pixels it creates the EGL surface.
+    g_engine.initGl(static_cast<std::uint32_t>(width),
+                    static_cast<std::uint32_t>(height),
+                    win);
+    // Now update the viewport to the new dimensions.
+    if (g_engine.isGlReady()) {
+        glViewport(0, 0, static_cast<GLsizei>(width),
+                   static_cast<GLsizei>(height));
+    }
 }
 
 // Tear down the EGL/GL ES context.
@@ -600,12 +658,16 @@ Java_com_openflightp_MainActivity_nativeOpenAirspacesDatabase(JNIEnv* env, jclas
     AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_BUFFER);
     if (asset == nullptr) {
         __android_log_print(ANDROID_LOG_WARN, kLogTag,
-                            "nativeOpenAirspacesDatabase: AAssetManager_open(%s) failed",
+                            "nativeOpenAirspacesDatabase: AAssetManager_open(%s) failed — "
+                            "asset not found or path wrong",
                             name.c_str());
         return JNI_FALSE;
     }
     const off_t size = AAsset_getLength(asset);
     if (size <= 0) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenAirspacesDatabase: asset %s has size %d",
+                            name.c_str(), static_cast<int>(size));
         AAsset_close(asset);
         return JNI_FALSE;
     }
@@ -613,8 +675,20 @@ Java_com_openflightp_MainActivity_nativeOpenAirspacesDatabase(JNIEnv* env, jclas
     text.resize(static_cast<std::size_t>(size));
     const int got = AAsset_read(asset, text.data(), static_cast<std::size_t>(size));
     AAsset_close(asset);
-    if (got < 0 || static_cast<off_t>(got) != size) return JNI_FALSE;
-    return g_engine.openAirspacesDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
+    if (got < 0 || static_cast<off_t>(got) != size) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenAirspacesDatabase: AAsset_read error (got=%d size=%d)",
+                            got, static_cast<int>(size));
+        return JNI_FALSE;
+    }
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeOpenAirspacesDatabase: read %d bytes, calling engine",
+                        static_cast<int>(size));
+    const bool ok = g_engine.openAirspacesDatabaseFromText(text);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeOpenAirspacesDatabase: engine returned %s",
+                        ok ? "true" : "false");
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 // Close the bundled airspace source and tear down the index. Safe to
@@ -900,6 +974,28 @@ Java_com_openflightp_MainActivity_nativeOrientationMode(JNIEnv* env, jclass) {
     return env->NewStringUTF(
         g_engine.orientationMode() == aviation::core::OrientationMode::HeadingUp
             ? "HDG" : "NORTH");
+}
+
+// ---------------------------------------------------------------------------
+// Step 13 — bounding-box selection for regional download
+// ---------------------------------------------------------------------------
+
+// Convert a screen pixel (sx, sy) to geographic (lat, lon) using the
+// current camera projection. Inverts nativeSetCamera + worldToScreen.
+// Used by the Java bounding-box selection UI to convert the two drag
+// corners into (minLat, minLon, maxLat, maxLon) for nativeDownloadRegion.
+JNIEXPORT jdoubleArray JNICALL
+Java_com_openflightp_MainActivity_nativeScreenToLatLon(JNIEnv* env, jclass,
+                                                      jdouble sx, jdouble sy) {
+    double lat = 0.0, lon = 0.0;
+    g_engine.screenToLatLon(static_cast<double>(sx),
+                            static_cast<double>(sy),
+                            lat, lon);
+    jdoubleArray arr = env->NewDoubleArray(2);
+    if (arr == nullptr) return nullptr;
+    jdouble tmp[2] = {lat, lon};
+    env->SetDoubleArrayRegion(arr, 0, 2, tmp);
+    return arr;
 }
 
 } // extern "C"

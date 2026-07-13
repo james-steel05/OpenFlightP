@@ -29,6 +29,12 @@ public:
     // missing client, etc.).
     TileBlob fetch(const std::string& url) noexcept;
 
+    // Returns the cached JavaVM* (set during attach). May return
+    // null if no HttpClient is attached yet. Used by the async
+    // tile-fetch worker to call AttachCurrentThread before
+    // performing a JNI call from a non-Android-managed thread.
+    JavaVM* getJavaVM() const noexcept { return jvm_; }
+
 private:
     JavaVM* jvm_       = nullptr;
     jobject  clientRef_ = nullptr;   // global ref

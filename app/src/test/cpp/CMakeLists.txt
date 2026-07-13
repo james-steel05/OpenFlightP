@@ -41,6 +41,10 @@ set(HOST_SOURCES
     # Step 8 / Task 4 — TileCache's GL path is gated by AVIATION_HOST_BUILD;
     # link the host GL stub so the host build can resolve glGenTextures etc.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileCache.cpp"
+    # Step 13 — async tile fetch. Host build exercises the queue
+    # contract (no worker thread). The worker's main.cpp entry point
+    # is gated by AVIATION_HOST_BUILD so it only links on Android.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileFetchQueue.cpp"
     # Step 8 / Task 5 — TileRenderer's GL path is also gated; host build
     # exercises only the visible-tile picker.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/TileRenderer.cpp"
@@ -88,6 +92,7 @@ set(HOST_SOURCES
 add_library(aviation_host STATIC ${HOST_SOURCES})
 
 target_include_directories(aviation_host PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry"
@@ -254,10 +259,23 @@ add_executable(tile_cache_eviction_test tile_cache_eviction_test.cpp)
 target_link_libraries(tile_cache_eviction_test PRIVATE aviation_host)
 add_test(NAME tile_cache_eviction_test COMMAND tile_cache_eviction_test)
 
+# Step 13 — TileFetchQueue contract test. Verifies the GL/worker
+# bridge: enqueue dedupe, blocking claim, FIFO drain, generation
+# invalidation, ready-queue overflow policy, and stop semantics.
+add_executable(tile_fetch_queue_test tile_fetch_queue_test.cpp)
+target_link_libraries(tile_fetch_queue_test PRIVATE aviation_host)
+add_test(NAME tile_fetch_queue_test COMMAND tile_fetch_queue_test)
+
 # Step 8 / Task 5 — visible-tile picker test for TileRenderer.
 add_executable(visible_tile_picker_test visible_tile_picker_test.cpp)
 target_link_libraries(visible_tile_picker_test PRIVATE aviation_host)
 add_test(NAME visible_tile_picker_test COMMAND visible_tile_picker_test)
+
+# Verify that adjacent tiles share common edges in clip space
+# (i.e. tile boundaries are perfectly aligned, no visible seams).
+add_executable(tile_alignment_test tile_alignment_test.cpp)
+target_link_libraries(tile_alignment_test PRIVATE aviation_host)
+add_test(NAME tile_alignment_test COMMAND tile_alignment_test)
 
 # Step 9 / Task 2 — AirspaceStore smoke test (synthetic bboxes).
 add_executable(airspace_bbox_test airspace_bbox_test.cpp)
@@ -363,3 +381,12 @@ add_test(NAME ownship_renderer_edge_arrow_test COMMAND ownship_renderer_edge_arr
 add_executable(eta_bearing_test eta_bearing_test.cpp)
 target_link_libraries(eta_bearing_test PRIVATE aviation_host)
 add_test(NAME eta_bearing_test COMMAND eta_bearing_test)
+
+# Step 8 review / "strips at wrong latitudes" bug — verify the
+# TileProvider builds OSM URLs with Slippy Map y (top-down) and not
+# MBTiles y (bottom-up). The picker emits MBTiles y; OSM uses slippy
+# y. Without the flip, the network fetches tiles for the opposite
+# hemisphere whenever a tile is missing from offline + session cache.
+add_executable(tile_provider_url_flip_test tile_provider_url_flip_test.cpp)
+target_link_libraries(tile_provider_url_flip_test PRIVATE aviation_host)
+add_test(NAME tile_provider_url_flip_test COMMAND tile_provider_url_flip_test)

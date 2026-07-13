@@ -19,20 +19,22 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 #include "storage/TileTypes.hpp"
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <GLES3/gl3.h>
+#include <android/log.h>
 #endif
 
 namespace aviation::geo {
 
 namespace {
 
-// Vertex shader: a_pos.xy is in clip space (-1..+1) for the unit quad;
-// the host caller has already applied the camera projection. We pass
-// a_uv through to the fragment shader.
+// Vertex shader: a_pos is in clip space (-1..+1). The tile quad is
+// pre-positioned in mercator world → clip space by the CPU so this
+// shader just outputs it directly. a_uv is the tile-local UV [0..1].
 #if !defined(AVIATION_HOST_BUILD)
 constexpr const char* kVertexSrc =
     "#version 300 es\n"
@@ -50,8 +52,9 @@ constexpr const char* kFragmentSrc =
     "precision highp float;\n"
     "in vec2 v_uv;\n"
     "out vec4 fragColor;\n"
+    "uniform sampler2D u_tex;\n"
     "void main() {\n"
-    "    fragColor = vec4(v_uv, 0.0, 1.0);\n"
+    "    fragColor = texture(u_tex, v_uv);\n"
     "}\n";
 #endif
 
@@ -87,25 +90,42 @@ void TileRenderer::attach(TileCache* cache) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
 
 bool TileRenderer::ensureGlBuffers() noexcept {
+    // texUnitLoc_ is cached after link; it can be -1 if the driver
+    // optimises the uniform out (unused). We don't include it in the
+    // early-return so we always retry the full init on the first frame.
     if (vaoId_ != 0u && vboId_ != 0u && eboId_ != 0u && progId_ != 0u) {
         return true;
     }
 
+    __android_log_print(ANDROID_LOG_INFO, "TileRenderer",
+                        "ensureGlBuffers: init start vao=%u vbo=%u ebo=%u prog=%u",
+                        vaoId_, vboId_, eboId_, progId_);
+
     // Compile + link the shader program (lazy, once).
     if (progId_ == 0u) {
         const GLuint vs = glCreateShader(GL_VERTEX_SHADER);
-        if (vs == 0u) return false;
+        if (vs == 0u) {
+            __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                                "ensureGlBuffers: glCreateShader(VS) == 0");
+            return false;
+        }
         glShaderSource(vs, 1, &kVertexSrc, nullptr);
         glCompileShader(vs);
         GLint vsStatus = 0;
         glGetShaderiv(vs, GL_COMPILE_STATUS, &vsStatus);
         if (vsStatus == 0) {
+            char infoLog[256];
+            glGetShaderInfoLog(vs, sizeof(infoLog) - 1, nullptr, infoLog);
+            __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                                "ensureGlBuffers: VS compile failed: %s", infoLog);
             glDeleteShader(vs);
             return false;
         }
 
         const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
         if (fs == 0u) {
+            __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                                "ensureGlBuffers: glCreateShader(FS) == 0");
             glDeleteShader(vs);
             return false;
         }
@@ -114,6 +134,10 @@ bool TileRenderer::ensureGlBuffers() noexcept {
         GLint fsStatus = 0;
         glGetShaderiv(fs, GL_COMPILE_STATUS, &fsStatus);
         if (fsStatus == 0) {
+            char infoLog[256];
+            glGetShaderInfoLog(fs, sizeof(infoLog) - 1, nullptr, infoLog);
+            __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                                "ensureGlBuffers: FS compile failed: %s", infoLog);
             glDeleteShader(vs);
             glDeleteShader(fs);
             return false;
@@ -121,6 +145,8 @@ bool TileRenderer::ensureGlBuffers() noexcept {
 
         progId_ = glCreateProgram();
         if (progId_ == 0u) {
+            __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                                "ensureGlBuffers: glCreateProgram() == 0");
             glDeleteShader(vs);
             glDeleteShader(fs);
             return false;
@@ -134,15 +160,26 @@ bool TileRenderer::ensureGlBuffers() noexcept {
         GLint linkStatus = 0;
         glGetProgramiv(progId_, GL_LINK_STATUS, &linkStatus);
         if (linkStatus == 0) {
+            char infoLog[256];
+            glGetProgramInfoLog(progId_, sizeof(infoLog) - 1, nullptr, infoLog);
+            __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                                "ensureGlBuffers: link failed: %s", infoLog);
             glDeleteProgram(progId_);
             progId_ = 0u;
             return false;
         }
+        // Cache the u_tex uniform location. May be -1 if the driver
+        // optimises it out (e.g. whole-program optimization, or the
+        // uniform being deemed "not used"). We guard at draw time.
+        texUnitLoc_ = glGetUniformLocation(progId_, "u_tex");
+        __android_log_print(ANDROID_LOG_INFO, "TileRenderer",
+                            "ensureGlBuffers: linked prog=%u texUnitLoc_=%d",
+                            progId_, texUnitLoc_);
     }
 
-    // Allocate VAO + VBO + EBO. The buffer holds a single unit quad
-    // (4 vertices, 6 indices); we re-emit it every frame via
-    // glBufferSubData so the per-frame upload is small.
+    // Allocate VAO + VBO + EBO. Each buffer is sized for the maximum
+    // per-frame upload (16 tiles × 16 floats for VBO, 16 tiles × 6
+    // indices for EBO); we re-emit it every frame via glBufferSubData.
     if (vaoId_ == 0u) glGenVertexArrays(1, &vaoId_);
     if (vboId_ == 0u) glGenBuffers(1, &vboId_);
     if (eboId_ == 0u) glGenBuffers(1, &eboId_);
@@ -150,12 +187,16 @@ bool TileRenderer::ensureGlBuffers() noexcept {
 
     glBindVertexArray(vaoId_);
     glBindBuffer(GL_ARRAY_BUFFER, vboId_);
-    // 4 verts * 4 floats (x, y, u, v) = 16 floats.
-    glBufferData(GL_ARRAY_BUFFER, 16 * sizeof(float), nullptr,
-                 GL_DYNAMIC_DRAW);
+    // kMaxVisibleTiles (5x5 = 25) * 4 verts * 4 floats (x, y, u, v).
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(aviation::geo::Camera::kMaxVisibleTiles *
+                                         4 * 4 * sizeof(float)),
+                 nullptr, GL_DYNAMIC_DRAW);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, eboId_);
-    // 2 triangles * 3 indices = 6 ushort indices.
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, 6 * sizeof(GLushort), nullptr,
+    // kMaxVisibleTiles * 2 triangles * 3 indices.
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(aviation::geo::Camera::kMaxVisibleTiles *
+                                         6 * sizeof(GLushort)), nullptr,
                  GL_DYNAMIC_DRAW);
 
     const GLint posLoc = glGetAttribLocation(progId_, "a_pos");
@@ -185,7 +226,7 @@ bool TileRenderer::drawFrame(const Camera& cam) noexcept {
     // The visible-tile picker runs in BOTH host and device builds —
     // it's pure math. The host path stops here and returns false so the
     // host test can verify the picker without a real GL context.
-    std::array<aviation::storage::TileKey, 16> keys{};
+    std::array<aviation::storage::TileKey, aviation::geo::Camera::kMaxVisibleTiles> keys{};
     std::size_t n = 0;
     cam.visibleTiles(keys, n);
     if (n == 0) return false;
@@ -198,46 +239,146 @@ bool TileRenderer::drawFrame(const Camera& cam) noexcept {
     if (cache_ == nullptr) return false;
     if (!ensureGlBuffers()) return false;
 
-    // Ask the cache for the texture handle of each visible tile. This
-    // may trigger loader calls (cache miss) — bounded by n <= 16.
+    // Drain the async tile-fetch worker's ready queue BEFORE building
+    // the per-tile draw list, so the just-uploaded handles are visible
+    // to cache_->textureHandle() in the same frame. This is what makes
+    // a non-blocking textureHandle() actually useful — without it the
+    // first frame after a pan would skip the freshly-decoded tiles
+    // and they'd only appear on the second frame, adding 16 ms of
+    // perceived lag to every pan.
+    cache_->flushReady();
+
+    // Build per-tile interleaved vertex data (pos[2] + uv[2], 4 verts
+    // per tile). World space: each tile occupies [tx, tx+1] × [ty, ty+1]
+    // in the mercator tile-grid at integer zoom floor(zoom).
+    constexpr std::size_t kVertsPerTile = 4;
+    constexpr std::size_t kFloatsPerVert = 4;  // x, y, u, v
+    constexpr std::size_t kFloatsPerTile = kVertsPerTile * kFloatsPerVert;
+    float tileVerts[aviation::geo::Camera::kMaxVisibleTiles * kFloatsPerTile];
+
+    const int izoom = static_cast<int>(cam.zoom);
+    const double scale = static_cast<double>(1ULL << izoom);
+    const double tw = 1.0 / scale;
+
+    // Camera-relative projection. The visible 4x4 tile grid is centred
+    // on the camera: each tile's world corner minus the camera's world
+    // position, scaled so 4 tiles cover clip width 2. This keeps the
+    // camera at clip (0, 0) regardless of where the camera lands within
+    // its own tile (the picker walks integer tiles so the camera can be
+    // 0..1 sub-tile offsets from the bbox center).
+    double camWx = 0.0, camWy = 0.0;
+    cam.worldCoords(cam.lat, cam.lon, camWx, camWy);
+    // 1 world-unit (= 1 full mercator world) -> scale/2 clip units.
+    // The visible 5x5 grid is centred on the camera's integer tile; the
+    // 5-tile-wide row spans 5 * (1/scale) = 5/scale world units, which
+    // is 2.5 clip units — slightly wider than the 2-unit viewport so the
+    // camera can sit at any sub-tile position without revealing empty
+    // pixels at the edges.
+    const double kClipPerWorldUnit = scale / 2.0;
+
     for (std::size_t i = 0; i < n; ++i) {
-        (void)cache_->textureHandle(keys[i]);
+        const auto& k = keys[i];
+        // Skip tiles with mismatched zoom (shouldn't happen, but be safe).
+        if (static_cast<int>(k.z) != izoom) continue;
+        // Mercator world corners of this tile in slippy coords.
+        const double tx = static_cast<double>(k.x) / scale;
+        const double ty = static_cast<double>(
+            static_cast<long>(scale) - 1L -
+            static_cast<long>(k.y)) / scale;
+
+        // Map tile corners to clip space, centred on the camera.
+        // ty is slippy (top-down) so the clip Y is flipped: +clip_y
+        // points up.
+        const float blx = static_cast<float>((tx       - camWx) * kClipPerWorldUnit);
+        const float bly = static_cast<float>(-(ty + tw - camWy) * kClipPerWorldUnit);
+        const float brx = static_cast<float>((tx + tw  - camWx) * kClipPerWorldUnit);
+        const float tlx = blx;
+        const float tly = static_cast<float>(-(ty       - camWy) * kClipPerWorldUnit);
+        const float trx = brx;
+        const float trY = tly;
+
+        // Four corners: bl, br, tl, tr. UV mapping: with the ES 3.0
+        // default (UNPACK_FLIP_Y=false), the first row of the source
+        // pixel buffer (PNG row 0, which is the TOP of the image =
+        // geographic NORTH) is uploaded to texture (u=0, v=0) in GL
+        // coordinate space. So v=0 = top of image (north), v=1 =
+        // bottom of image (south). The bl vertex sits on the south
+        // edge of the tile, so it must sample v=1 (south of image).
+        // The tl vertex sits on the north edge, so it samples v=0
+        // (north of image). u is unchanged: bl=tl=u=0 (west),
+        // br=tr=u=1 (east).
+        tileVerts[i * kFloatsPerTile + 0]  = blx;   // bl x
+        tileVerts[i * kFloatsPerTile + 1]  = bly;   // bl y
+        tileVerts[i * kFloatsPerTile + 2]  = 0.0f;  // bl u
+        tileVerts[i * kFloatsPerTile + 3]  = 1.0f;  // bl v (south = v=1)
+
+        tileVerts[i * kFloatsPerTile + 4]  = brx;   // br x
+        tileVerts[i * kFloatsPerTile + 5]  = bly;   // br y
+        tileVerts[i * kFloatsPerTile + 6]  = 1.0f;  // br u
+        tileVerts[i * kFloatsPerTile + 7]  = 1.0f;  // br v (south)
+
+        tileVerts[i * kFloatsPerTile + 8]  = tlx;   // tl x
+        tileVerts[i * kFloatsPerTile + 9]  = tly;   // tl y
+        tileVerts[i * kFloatsPerTile + 10] = 0.0f;  // tl u
+        tileVerts[i * kFloatsPerTile + 11] = 0.0f;  // tl v (north = v=0)
+
+        tileVerts[i * kFloatsPerTile + 12] = trx;   // tr x
+        tileVerts[i * kFloatsPerTile + 13] = trY;   // tr y
+        tileVerts[i * kFloatsPerTile + 14] = 1.0f;  // tr u
+        tileVerts[i * kFloatsPerTile + 15] = 0.0f;  // tr v (north)
     }
 
-    // Emit a single unit quad. The caller / view layer is expected to
-    // retarget the quad with `glBufferSubData` for the actual frame
-    // contents in Task 6 (Engine + Renderer extension). For now, this
-    // exercises the GL plumbing end-to-end so the per-frame invariants
-    // (no allocations, single glDrawElements, single VAO bind) hold.
-    static constexpr float kUnitVerts[16] = {
-        // x,    y,    u,    v
-        -1.0f, -1.0f, 0.0f, 1.0f,
-         1.0f, -1.0f, 1.0f, 1.0f,
-        -1.0f,  1.0f, 0.0f, 0.0f,
-         1.0f,  1.0f, 1.0f, 0.0f,
-    };
-    static constexpr GLushort kUnitIdx[6] = {
-        0, 1, 2,
-        2, 1, 3,
-    };
+    // Build index buffer: 6 indices per tile, consecutive quads.
+    GLushort idxBuf[aviation::geo::Camera::kMaxVisibleTiles * 6];
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t base = i * kVertsPerTile;
+        idxBuf[i * 6 + 0] = static_cast<GLushort>(base + 0);
+        idxBuf[i * 6 + 1] = static_cast<GLushort>(base + 1);
+        idxBuf[i * 6 + 2] = static_cast<GLushort>(base + 2);
+        idxBuf[i * 6 + 3] = static_cast<GLushort>(base + 2);
+        idxBuf[i * 6 + 4] = static_cast<GLushort>(base + 1);
+        idxBuf[i * 6 + 5] = static_cast<GLushort>(base + 3);
+    }
 
     glBindVertexArray(vaoId_);
     glBindBuffer(GL_ARRAY_BUFFER, vboId_);
     glBufferSubData(GL_ARRAY_BUFFER, 0,
-                    static_cast<GLsizeiptr>(sizeof(kUnitVerts)),
-                    kUnitVerts);
+                    static_cast<GLsizeiptr>(n * kFloatsPerTile * sizeof(float)),
+                    tileVerts);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, eboId_);
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0,
-                    static_cast<GLsizeiptr>(sizeof(kUnitIdx)),
-                    kUnitIdx);
+                    static_cast<GLsizeiptr>(n * 6 * sizeof(GLushort)),
+                    idxBuf);
 
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(progId_);
-    // One batched draw call per frame, regardless of visible-tile count.
-    // (The engine in Task 6 will replace this with a per-tile draw that
-    // issues a single glDrawElements across all visible tile quads.)
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
+
+    // Bind texture unit 0 and tell the shader to use it.
+    glActiveTexture(GL_TEXTURE0);
+    // Set the u_tex uniform to unit 0.
+    if (texUnitLoc_ >= 0) {
+        glUniform1i(texUnitLoc_, 0);
+    } else {
+        __android_log_print(ANDROID_LOG_ERROR, "TileRenderer",
+                            "drawFrame: texUnitLoc_=%d — sampler NOT bound!",
+                            texUnitLoc_);
+    }
+
+    // Draw each visible tile, binding its texture before the draw call.
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& k = keys[i];
+        const std::uint32_t tex = cache_->textureHandle(k);
+        if (tex == 0) {
+            continue;
+        }
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT,
+                       reinterpret_cast<void*>(i * 6 * sizeof(GLushort)));
+    }
+    glDisable(GL_BLEND);
 
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
