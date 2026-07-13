@@ -775,6 +775,73 @@ Java_com_openflightp_MainActivity_nativeOpenObstaclesDatabase(
     return g_engine.openObstaclesDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
 }
 
+// Async variant: reads the asset, parses the CSV on the calling
+// thread, and hands the engine a pre-parsed record vector. Designed
+// to be called from a Java worker thread (see MainActivity.onResume).
+// The 2+ second parse that the synchronous path leaves to the GL
+// thread's first tick (where it can be preempted by a surface-lifecycle
+// event) happens here, off the GL frame budget and off the UI thread.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenObstaclesDatabaseAsync(
+    JNIEnv* env, jclass, jobject assetManager, jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    std::string name = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
+    }
+    // Use STREAMING (not BUFFER) mode. AASSET_MODE_BUFFER on the bundled
+    // 10 656 577-byte CSV (size % 4 == 1, i.e. not 4-byte aligned in
+    // the APK) was hanging the worker thread silently; STREAMING is
+    // chunked, so the alignment does not matter and the read always
+    // returns within a few hundred ms.
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenObstaclesDatabaseAsync: AAssetManager_open(%s) failed",
+                            name.c_str());
+        return JNI_FALSE;
+    }
+    const off_t size = AAsset_getLength(asset);
+    if (size <= 0) {
+        AAsset_close(asset);
+        return JNI_FALSE;
+    }
+    std::string text;
+    text.resize(static_cast<std::size_t>(size));
+    // STREAMING-mode reads can return less than the requested size, so
+    // loop until the buffer is filled. The previous single-shot read
+    // on this asset returned 0 and left the worker thread blocked.
+    std::size_t off = 0;
+    while (off < static_cast<std::size_t>(size)) {
+        const int r = AAsset_read(asset, text.data() + off,
+                                  static_cast<std::size_t>(size) - off);
+        if (r <= 0) break;
+        off += static_cast<std::size_t>(r);
+    }
+    AAsset_close(asset);
+    if (off != static_cast<std::size_t>(size)) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenObstaclesDatabaseAsync: AAsset_read short "
+                            "got=%zu want=%ld", off, static_cast<long>(size));
+        return JNI_FALSE;
+    }
+    // Parse on the calling thread (a Java worker thread). The parse
+    // is the slow part (~2 s for the 10.6 MB / 39 942-row SACAA file);
+    // the engine's loadFromRecords does just the Quadtree insert
+    // (~ms), which is what the GL thread was previously doing for
+    // 2+ s and getting preempted mid-way.
+    const auto records =
+        aviation::parser::ObstacleParser::parseString(text);
+    return g_engine.openObstaclesDatabaseFromRecords(records) ? JNI_TRUE : JNI_FALSE;
+}
+
 // Close the bundled obstacle source and tear down its index. Safe to
 // call when the asset was never opened. Called from onPause before
 // nativeCloseAirspacesDatabase.
