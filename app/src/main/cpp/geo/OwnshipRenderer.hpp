@@ -28,6 +28,10 @@
 #include "geo/Camera.hpp"
 #include "geo/OwnshipStore.hpp"
 
+#if !defined(AVIATION_HOST_BUILD)
+#include <GLES3/gl3.h>
+#endif
+
 namespace aviation::geo {
 
 class OwnshipRenderer {
