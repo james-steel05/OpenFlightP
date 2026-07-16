@@ -19,7 +19,6 @@
 // space, and the rotation math is straightforward enough that the
 // device-side verification (Task 5) covers the integration.
 
-#include "core/OwnshipTracker.hpp"
 #include "geo/Camera.hpp"
 #include "geo/OwnshipRenderer.hpp"
 #include "geo/OwnshipStore.hpp"
@@ -27,9 +26,6 @@
 #include <cmath>
 #include <cstdio>
 
-using aviation::core::FollowMode;
-using aviation::core::OrientationMode;
-using aviation::core::OwnshipTracker;
 using aviation::geo::Camera;
 using aviation::geo::OwnshipRenderer;
 using aviation::geo::OwnshipState;
