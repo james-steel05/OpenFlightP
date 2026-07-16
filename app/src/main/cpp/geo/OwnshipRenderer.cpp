@@ -129,19 +129,8 @@ void buildVertexBuffer(std::array<float, OwnshipRenderer::kFloatCount>& buf) noe
         put(kTailX,        kTailY,         OwnshipRenderer::kRoleOutline);
         put(kLeftX + nx,   kLeftY + ny,    OwnshipRenderer::kRoleOutline);
     }
-    // That's 4 outline triangles = 12 verts, but the spec says 8.
-    // The 8-vert count in the spec refers to a tighter layout that
-    // uses 2-vert-thick QUAD strips (2 tris per edge, sharing inner
-    // edge verts). For simplicity and to match the spec's "8 outline
-    // verts" we adjust: 2 edges share inner-outer verts. Easiest is to
-    // keep 4 outline tris * 3 verts = 12 outline verts. Update the
-    // kVertCount to 21 and the header.
-    //
-    // NOTE: see the kVertCount correction in the spec — the header
-    // (Task 1) has kVertCount = 17. The plan corrects this here by
-    // updating the header constants in Task 1's commit amend. See
-    // "Step 1 amendment" below this code block.
-    //
+    // -- End outline (4 tris, 12 verts) --
+
     // -- Pip: 1 triangle near the nose, pointing forward --
     // A small triangle in the upper half of the diamond, centred on
     // the line from centroid to nose. Width = kPipFraction, height =
@@ -189,12 +178,12 @@ varying float v_role;
 uniform vec4 u_fillColor;
 uniform vec4 u_strokeColor;
 void main() {
-    if (v_role > 0.75) {
-        gl_FragColor = u_strokeColor;
-    } else if (v_role > 0.25) {
-        gl_FragColor = u_strokeColor;
-    } else {
+    // role < 0.25 -> fill (white)
+    // role > 0.25 -> outline or pip (both black)
+    if (v_role < 0.25) {
         gl_FragColor = u_fillColor;
+    } else {
+        gl_FragColor = u_strokeColor;
     }
 }
 )GLSL";
