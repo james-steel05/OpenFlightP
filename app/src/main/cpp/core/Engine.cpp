@@ -335,12 +335,25 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     // once the EGL context is up. Step 12 / Task 6 — OwnshipRenderer
     // class is now in place; allocate it and bind the engine's
     // private ownshipStore_ to it.
-    {
+    // Guarded against re-entry: on EGL context loss (orientation change,
+    // surface destruction) shutdownGl detaches the renderer's GL
+    // resources but the pointer is left for ~Engine to delete. A
+    // subsequent initGl must not overwrite the pointer without
+    // releasing it, or the previous renderer's GL handles leak.
+    if (glState_->ownshipRenderer_ == nullptr) {
         glState_->ownshipRenderer_ = new (std::nothrow) aviation::geo::OwnshipRenderer();
         if (glState_->ownshipRenderer_ != nullptr) {
             glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
             glState_->ownshipRenderer_->ensureGlBuffers();
         }
+    } else {
+        // Re-entry: the previous instance is still bound. The engine
+        // is responsible for calling shutdownGl() before initGl() on
+        // EGL context loss, which detaches the GL resources; we
+        // re-attach and re-upload here so the renderer is usable
+        // against the new EGL context.
+        glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
+        glState_->ownshipRenderer_->ensureGlBuffers();
     }
 
     // Construct the TileCache now that we own a GlState pointer. The
