@@ -49,10 +49,10 @@ constexpr float kRightX =  1.0f,  kRightY =  0.0f;
 // All four edges are symmetric: outward normal is (+/-1, +/-1) / sqrt(2).
 constexpr float kNormalLen = 0.7071067811865475f; // 1/sqrt(2)
 
-// Build the 17-vertex VBO into `buf`. Layout:
+// Build the 21-vertex VBO into `buf`. Layout:
 //   [ 0.. 5]  fill     (6 verts, 2 tris:  left-tail-right, right-tail-nose)
-//   [ 6..13]  outline  (8 verts, 4 tris:  one per edge)
-//   [14..16]  pip      (3 verts, 1 tri)
+//   [ 6..17]  outline  (12 verts, 4 tris: one per rhombus edge, 3 verts each)
+//   [18..20]  pip      (3 verts, 1 tri)
 //
 // Each entry is 3 floats: (x, y, role).
 //

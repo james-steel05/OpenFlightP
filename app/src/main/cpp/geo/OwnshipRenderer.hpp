@@ -4,7 +4,7 @@
 // white diamond with a black outline and a small black forward pip.
 // Procedural mesh — no texture, no PNG. One glDrawArrays per frame.
 //
-// Per-frame zero allocations: the 17-vertex VBO is pre-built at
+// Per-frame zero allocations: the 21-vertex VBO is pre-built at
 // `ensureGlBuffers()` time from the fixed `kVertCount` and `kFloatCount`
 // constants below.
 //
