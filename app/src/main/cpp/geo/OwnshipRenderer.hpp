@@ -1,18 +1,24 @@
-// OwnshipRenderer.hpp — Step 12 / Task 6
+// OwnshipRenderer.hpp — Step 12 (resumed)
 //
-// GL composer for the ownship chevron + off-screen edge arrow.
+// Renders the ownship position + heading on the moving map as a small
+// white diamond with a black outline and a small black forward pip.
+// Procedural mesh — no texture, no PNG. One glDrawArrays per frame.
 //
-// The chevron is a 12-vertex triangle-fan rotated to match the ownship
-// heading; the edge arrow is a 9-vertex triangle-fan clipped to the
-// viewport edge when the ownship projects off-screen.
+// Per-frame zero allocations: the 17-vertex VBO is pre-built at
+// `ensureGlBuffers()` time from the fixed `kVertCount` and `kFloatCount`
+// constants below.
 //
-// Host-buildable: the mesh-build path runs without GL via the
-// AVIATION_HOST_BUILD guard; the GL upload path runs only on-device.
-// On host, `vertexBuf_` is populated by the build helpers and the
-// debug accessor `vertexBuf()` returns the buffer for testing.
+// The diamond rotates to face the aircraft's heading. In NORTH-UP mode
+// the world is not rotated, so the diamond applies `-headingDeg` (the
+// sign negation converts GL clip-space Y-up to screen-space Y-down). In
+// HEADING-UP mode the world has been pre-rotated by `cam.headingOffsetRad`,
+// so `drawFrame` subtracts that offset from the rotation so the diamond
+// stays nose-up in screen coordinates.
 //
-// Per-frame allocations are zero: the 42-float vertex buffer is owned
-// by the class and written in place every frame.
+// GL is gated behind `AVIATION_HOST_BUILD` so the host build links
+// without <GLES3/gl3.h> — the GL body is compiled out and `drawFrame`
+// returns false on host. The VBO contents and the rotation math are
+// still testable on host via the public `vertexBuf_` member.
 
 #pragma once
 
@@ -26,72 +32,95 @@ namespace aviation::geo {
 
 class OwnshipRenderer {
 public:
-    // 12 chevron verts * 2 floats (x, y) = 24 floats.
-    static constexpr std::uint32_t kChevronVertCount = 12;
-    // 9 arrow verts * 2 floats (x, y) = 18 floats.
-    static constexpr std::uint32_t kArrowVertCount   = 9;
-    // Total vertex buffer size in floats (24 + 18 = 42).
-    static constexpr std::size_t   kVertexBufFloats  =
-        kChevronVertCount * 2 + kArrowVertCount * 2;
-
-    OwnshipRenderer() noexcept = default;
+    OwnshipRenderer() = default;
 
     OwnshipRenderer(const OwnshipRenderer&)            = delete;
     OwnshipRenderer& operator=(const OwnshipRenderer&) = delete;
 
-    // Bind (do not own) the ownship state store. Safe to call multiple
-    // times — the latest pointer wins.
-    void attach(const OwnshipStore* store) noexcept;
+    // ---- Sizing constants (px) -----------------------------------------
 
-    // Detach from the store and release GL resources. Safe to call
-    // when not attached.
+    // Half-width of the diamond in pixels. 14.0f -> 28 px wide at 1x.
+    static constexpr float kHalfWidthPx   = 14.0f;
+
+    // Half-thickness of the black outline in pixels. The outline is
+    // four thin triangles offset outward by this amount on each edge.
+    static constexpr float kOutlineHalfPx = 0.75f;
+
+    // Forward pip as a fraction of the half-width. 0.25 -> pip is
+    // ~3.5 px in unit-diamond space, scaled to 3.5 * kHalfWidthPx in
+    // screen space.
+    static constexpr float kPipFraction   = 0.25f;
+
+    // ---- Role constants (per-vertex `a_role` attribute) -----------------
+
+    // Each vertex is (x, y, role). Three named roles, with gaps so
+    // accidental fractional values fall unambiguously into one bucket:
+    //   role < 0.25 -> fill
+    //   role > 0.25 && < 0.75 -> outline
+    //   role > 0.75 -> pip
+    static constexpr float kRoleFill    = 0.0f;
+    static constexpr float kRoleOutline = 0.5f;
+    static constexpr float kRolePip     = 1.0f;
+
+    // ---- VBO layout -----------------------------------------------------
+
+    // 17 vertices total:
+    //   6 fill  (2 triangles)
+    //   8 outline (4 triangles, one per rhombus edge, each a 2-vert strip)
+    //   3 pip   (1 triangle near the nose)
+    // Each vertex: 2 floats (x, y) + 1 float (role) = 3 floats.
+    static constexpr std::uint32_t kVertCount  = 17;
+    static constexpr std::uint32_t kFloatCount = kVertCount * 3;
+
+    // ---- Public surface -------------------------------------------------
+
+    // Non-owning pointer. Renderer snapshots from store, never writes.
+    void attach(const OwnshipStore* store) noexcept;
     void detach() noexcept;
 
-    // Allocate GL resources (program + VBO + uniform locations).
-    // Returns false on GL failure; true on host (no GL).
+    // Compile shader + upload VBO. No-op (returns true) under
+    // AVIATION_HOST_BUILD so the host build can exercise the public
+    // VBO buffer without a real GL context.
     bool ensureGlBuffers() noexcept;
 
-    // Draw the chevron (+ edge arrow if off-screen). Returns true on a
-    // successful draw; false if not initialised, no store, ownship
-    // invalid, or zero viewport.
-    //
-    // `recentered` is the OwnshipTracker::lastWasSnap() flag — used
-    // by the device GL path to suppress the chevron animation for one
-    // frame after a snap recenter. The host build ignores it.
-    bool drawFrame(const Camera& cam, const OwnshipState& own,
-                   std::uint32_t viewportW, std::uint32_t viewportH,
-                   bool recentered) noexcept;
+    // Project ownship to screen via cam.worldToScreen. Skip if
+    // off-screen or ownship invalid. Apply headingDeg minus
+    // cam.headingOffsetRad so the diamond's nose faces the aircraft's
+    // intrinsic heading regardless of NORTH-UP / HEADING-UP mode.
+    // Returns true if a draw call was issued.
+    bool drawFrame(const Camera& cam, const OwnshipState& ownship,
+                   std::uint32_t viewportW, std::uint32_t viewportH) noexcept;
 
-    // Debug accessor: returns the pre-allocated vertex buffer (42 floats).
-    // Layout:
-    //   [0 .. 23]  = 12 chevron verts (x0,y0,x1,y1,...,x11,y11)
-    //   [24 .. 41] = 9 arrow verts   (x0,y0,x1,y1,...,x8,y8)
-    // Host tests assert on the buffer contents to verify the visible
-    // chevron / arrow geometry without a real GL context.
-    const float* vertexBuf() const noexcept { return vertexBuf_.data(); }
+    // ---- Host-testable state -------------------------------------------
 
-    // Debug accessor: returns the size of the vertex buffer in floats.
-    static constexpr std::size_t vertexBufFloats() noexcept {
-        return kVertexBufFloats;
-    }
+    // VBO contents in host-readable form. Populated by ensureGlBuffers()
+    // and never modified afterward. Tests assert role distribution and
+    // vertex coordinates against this buffer.
+    std::array<float, kFloatCount> vertexBuf_{};
 
 private:
     const OwnshipStore* store_ = nullptr;
 
 #if !defined(AVIATION_HOST_BUILD)
-    // GL resources (program, vertex buffer, uniform locations).
-    std::uint32_t progId_         = 0u;
-    std::uint32_t vbo_            = 0u;
-    std::int32_t  u_viewProjLoc_  = -1;
-    std::int32_t  u_colorLoc_     = -1;
-    std::int32_t  u_headingUpLoc_ = -1;
+    GLuint program_   = 0;
+    GLuint vbo_       = 0;
+    GLint  a_posLoc_  = -1;
+    GLint  a_roleLoc_ = -1;
+    GLint  u_screenPosLoc_   = -1;
+    GLint  u_sizeLoc_        = -1;
+    GLint  u_headingRadLoc_  = -1;
+    GLint  u_fillColorLoc_   = -1;
+    GLint  u_strokeColorLoc_ = -1;
 #endif
 
-    // Pre-allocated vertex buffer (DO-178C zero-alloc render loop):
-    //   12 chevron verts * 2 floats (x, y) = 24 floats
-    //   9 arrow verts   * 2 floats (x, y) = 18 floats
-    // Total: 42 floats = 168 bytes.
-    std::array<float, kVertexBufFloats> vertexBuf_{};
+    // Cached color uniforms (host-testable). Set once at
+    // ensureGlBuffers() — fully opaque white fill, opaque black outline.
+    float fillColor_[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float strokeColor_[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 };
+
+static_assert(sizeof(OwnshipRenderer::vertexBuf_)
+              == OwnshipRenderer::kFloatCount * sizeof(float),
+              "vertexBuf_ must hold kFloatCount floats");
 
 } // namespace aviation::geo
