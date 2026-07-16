@@ -135,7 +135,7 @@ struct Engine::GlState {
     // thread-safe container written by the JNI layer (UI / Location
     // thread) and read by tick() (GL thread); OwnshipTracker applies
     // follow-mode smoothing + heading-up rotation to the camera;
-    // OwnshipRenderer draws the chevron + edge arrow. The store is
+    // OwnshipRenderer draws the diamond + forward pip. The store is
     // heap-allocated so setOwnship() called BEFORE initGl() can still
     // write through a stable pointer (the engine keeps the store
     // alive across shutdownGl/re-initGl cycles). The renderer needs
@@ -249,7 +249,7 @@ Engine::~Engine() noexcept {
         // is heap-allocated lazily once the GL context is up. The
         // tracker is owned by-value so its destructor is implicit.
         // NOTE: The OwnshipRenderer::detach() call (which would
-        // release the GL program / VBO) is handled inside
+        // release the GL program + VBO) is handled inside
         // shutdownGl() above, before the EGL context goes away —
         // mirroring the existing tileCache_ pattern. The `delete`
         // here is a plain pointer delete; safe because OwnshipRenderer
@@ -468,6 +468,13 @@ bool Engine::tick(double dtMs) noexcept {
         glState_->visibleObstacles_.store(0);
         pendingObstacleText_.clear();
     }
+    if (!pendingObstacleRecords_.empty() && glState_ != nullptr) {
+        glState_->obstacleStore_.loadFromRecords(pendingObstacleRecords_);
+        glState_->obstacleRenderer_.attach(&glState_->obstacleStore_);
+        glState_->visibleObstacles_.store(0);
+        pendingObstacleRecords_.clear();
+        pendingObstacleRecords_.shrink_to_fit();
+    }
 
     // Drain the input queue under the camera mutex (the queue shares
     // the lock with the camera fields). Bound by kMaxInputEvents to
@@ -502,9 +509,7 @@ bool Engine::tick(double dtMs) noexcept {
     //       position (tile/airspace/obstacle bounds follow the ownship
     //       while follow mode is on),
     //   (b) the next setCamera() call from the JNI UI thread sees the
-    //       smoothed camera position too (single source of truth),
-    //   (c) OwnshipRenderer::drawFrame() can read the headingOffsetRad
-    //       that OwnshipTracker just wrote to the same camera.
+    //       smoothed camera position too (single source of truth).
     {
         std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
         if (glState_->ownshipStore_ != nullptr) {
@@ -561,19 +566,18 @@ bool Engine::tick(double dtMs) noexcept {
     } else {
         glState_->visibleObstacles_.store(0);
     }
-    // Step 12 — ownship chevron + edge arrow draw LAST so the
-    // aircraft symbol lands on top of every other overlay. The
-    // renderer was attached to the store in initGl() and consumes
-    // `snap.headingOffsetRad` (already set by OwnshipTracker above).
-    if (glState_->ownshipRenderer_ != nullptr &&
-        glState_->ownshipStore_ != nullptr) {
+    // Step 12 (resumed) — draw the ownship diamond on top of every
+    // overlay. The renderer projects ownship to screen and skips the
+    // draw when the ownship is off-screen or invalid. No edge arrow
+    // (the camera auto-recenters in FOLLOW mode; the diamond simply
+    // disappears in FREE mode until the user pans back).
+    if (glState_->ownshipRenderer_ != nullptr && glState_->ownshipStore_ != nullptr) {
         const aviation::geo::OwnshipState own =
             glState_->ownshipStore_->snapshot();
-        if (own.valid) {
-            glState_->ownshipRenderer_->drawFrame(
-                snap, own, glState_->width, glState_->height,
-                glState_->ownshipTracker_.lastWasSnap());
-        }
+        glState_->ownshipRenderer_->drawFrame(
+            glState_->cam_, own,
+            static_cast<std::uint32_t>(glState_->width),
+            static_cast<std::uint32_t>(glState_->height));
     }
 #endif
 
@@ -853,6 +857,26 @@ bool Engine::openObstaclesDatabaseFromText(const std::string& text) noexcept {
     return true;
 #else
     (void)text;
+    return false;
+#endif
+}
+
+bool Engine::openObstaclesDatabaseFromRecords(
+    const std::vector<aviation::parser::Obstacle>& records) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Mirror openObstaclesDatabaseFromText: if the GL state is not
+    // ready yet, cache the records and let the next tick() apply them
+    // once initGl has wired the store + renderer.
+    if (glState_ == nullptr) {
+        pendingObstacleRecords_ = records;
+        return true;
+    }
+    if (!glState_->obstacleStore_.loadFromRecords(records)) return false;
+    glState_->obstacleRenderer_.attach(&glState_->obstacleStore_);
+    glState_->visibleObstacles_.store(0);
+    return true;
+#else
+    (void)records;
     return false;
 #endif
 }
