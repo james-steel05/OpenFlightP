@@ -64,12 +64,12 @@ public:
 
     // ---- VBO layout -----------------------------------------------------
 
-    // 17 vertices total:
+    // 21 vertices total:
     //   6 fill  (2 triangles)
-    //   8 outline (4 triangles, one per rhombus edge, each a 2-vert strip)
+    //   12 outline (4 degenerate-strip triangles, one per rhombus edge)
     //   3 pip   (1 triangle near the nose)
     // Each vertex: 2 floats (x, y) + 1 float (role) = 3 floats.
-    static constexpr std::uint32_t kVertCount  = 17;
+    static constexpr std::uint32_t kVertCount  = 21;
     static constexpr std::uint32_t kFloatCount = kVertCount * 3;
 
     // ---- Public surface -------------------------------------------------
