@@ -71,13 +71,13 @@ set(HOST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/ObstacleRenderer.cpp"
     # Step 12 / Task 1 — OwnshipStore is thread-safe state only (no GL).
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipStore.cpp"
+    # Step 12 (resumed) — OwnshipRenderer's GL body is gated by
+    # AVIATION_HOST_BUILD; host build exercises the VBO build + the
+    # rotation math via the public vertexBuf_ member.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipRenderer.cpp"
     # Step 12 / Task 2 — OwnshipTracker applies follow + orientation
     # transforms to Camera. No GL.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core/OwnshipTracker.cpp"
-    # Step 12 / Task 6 — OwnshipRenderer's GL path is gated by
-    # AVIATION_HOST_BUILD; host build exercises only the chevron +
-    # edge-arrow geometry, verified via the vertexBuf() accessor.
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipRenderer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
     # Step 11 / Task 3 — TerrainColormap is header-only.
@@ -355,6 +355,16 @@ add_executable(ownship_store_test ownship_store_test.cpp)
 target_link_libraries(ownship_store_test PRIVATE aviation_host)
 add_test(NAME ownship_store_test COMMAND ownship_store_test)
 
+# Step 12 (resumed) — OwnshipRenderer host-buildable test. Verifies
+# the 21-vertex VBO contents + role distribution + drawFrame
+# edge cases (off-screen, invalid, no store). The GL draw path
+# is exercised on-device.
+add_executable(ownship_renderer_draw_diamond_test
+               ownship_renderer_draw_diamond_test.cpp)
+target_link_libraries(ownship_renderer_draw_diamond_test PRIVATE aviation_host)
+add_test(NAME ownship_renderer_draw_diamond_test
+         COMMAND ownship_renderer_draw_diamond_test)
+
 # Step 12 / Task 2 — OwnshipTracker smooth-follow + framerate-independence.
 add_executable(ownship_tracker_smooth_follow_test ownship_tracker_smooth_follow_test.cpp)
 target_link_libraries(ownship_tracker_smooth_follow_test PRIVATE aviation_host)
@@ -364,16 +374,6 @@ add_test(NAME ownship_tracker_smooth_follow_test COMMAND ownship_tracker_smooth_
 add_executable(ownship_tracker_recenter_test ownship_tracker_recenter_test.cpp)
 target_link_libraries(ownship_tracker_recenter_test PRIVATE aviation_host)
 add_test(NAME ownship_tracker_recenter_test COMMAND ownship_tracker_recenter_test)
-
-# Step 12 / Task 6 — OwnshipRenderer chevron buffer assertions (on-screen).
-add_executable(ownship_renderer_draw_chevron_test ownship_renderer_draw_chevron_test.cpp)
-target_link_libraries(ownship_renderer_draw_chevron_test PRIVATE aviation_host)
-add_test(NAME ownship_renderer_draw_chevron_test COMMAND ownship_renderer_draw_chevron_test)
-
-# Step 12 / Task 6 — OwnshipRenderer edge-arrow buffer assertions (off-screen).
-add_executable(ownship_renderer_edge_arrow_test ownship_renderer_edge_arrow_test.cpp)
-target_link_libraries(ownship_renderer_edge_arrow_test PRIVATE aviation_host)
-add_test(NAME ownship_renderer_edge_arrow_test COMMAND ownship_renderer_edge_arrow_test)
 
 # Step 12 / Task 10 — Haversine + ETA math verification (mirrors the
 # Java LocationProvider's computeEtaBearing + formatEta). Pure math,
@@ -390,3 +390,9 @@ add_test(NAME eta_bearing_test COMMAND eta_bearing_test)
 add_executable(tile_provider_url_flip_test tile_provider_url_flip_test.cpp)
 target_link_libraries(tile_provider_url_flip_test PRIVATE aviation_host)
 add_test(NAME tile_provider_url_flip_test COMMAND tile_provider_url_flip_test)
+
+# Smoke test that the real ZA-obstacles.csv asset parses + Quadtree-indexes.
+# Pass the asset path as a command-line argument (the test runner doesn't
+# know the asset location).
+add_executable(obstacle_real_asset_parse_test obstacle_real_asset_parse_test.cpp)
+target_link_libraries(obstacle_real_asset_parse_test PRIVATE aviation_host)
