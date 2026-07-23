@@ -58,7 +58,7 @@ void Camera::latLon(double worldX, double worldY,
     lon = lo;
 }
 
-void Camera::visibleTiles(std::array<storage::TileKey, 16>& out,
+void Camera::visibleTiles(std::array<storage::TileKey, kMaxVisibleTiles>& out,
                           std::size_t& n) const noexcept {
     n = 0;
     const int z = static_cast<int>(
@@ -77,14 +77,30 @@ void Camera::visibleTiles(std::array<storage::TileKey, 16>& out,
     const long iyTop = static_cast<long>(std::floor(cy));
     const long nTiles = static_cast<long>(std::pow(2.0, z));
 
-    // Walk ±2 (zoom <= 13) or ±4 x ±2 (zoom 14-15). The output buffer
-    // is fixed at 16 entries per the header contract, so we cap n at
-    // out.size() — at z<=13 the natural walk is 5x5=25 tiles and the
-    // extra are simply not emitted (callers see at most 16).
-    const long rx = (z >= 14) ? 4 : 2;
-    const long ry = 2;
-    for (long dy = -ry; dy <= ry && n < out.size(); ++dy) {
-        for (long dx = -rx; dx <= rx && n < out.size(); ++dx) {
+    // Compute the per-axis tile radius from the viewport dimensions so
+    // the visible-tile set actually covers the screen regardless of zoom.
+    // Each tile is 0.5 clip units (= min(width,height)/4 px). On a
+    // portrait viewport the vertical extent is the binding constraint.
+    // We need (viewportMin / tileSize) tiles to cover the screen, plus
+    // a 1-tile margin on each side.
+    const long viewportMinAxis = static_cast<long>(
+        (width != 0u && height != 0u) ? (width < height ? width : height) : 1080);
+    const long tileSizePx = (width < height ? width : height) / 4;
+    long radius = (tileSizePx > 0 && viewportMinAxis > 0)
+        ? (viewportMinAxis / tileSizePx) / 2 + 1
+        : 2;
+    if (radius < 1) radius = 1;
+    // Cap at 5x5 (kMaxVisibleTiles = 25 → max radius 2).
+    if (radius > 2) radius = 2;
+    // Cap by world size: never show more than ~25% of the world in one
+    // frame. At zoom 5 (nTiles=32) this clamps to a 3x3 grid; at zoom 10
+    // (nTiles=1024) the 5x5 cap is the binding constraint.
+    const long worldRadius = static_cast<long>(std::sqrt(static_cast<double>(nTiles))) / 2;
+    if (radius > worldRadius) radius = worldRadius;
+    if (radius < 1) radius = 1;
+
+    for (long dy = -radius; dy <= radius && n < out.size(); ++dy) {
+        for (long dx = -radius; dx <= radius && n < out.size(); ++dx) {
             long tx = ix + dx;
             long tyTop = iyTop + dy;
             if (tx < 0)       tx = 0;
@@ -120,7 +136,7 @@ std::pair<double, double> tileLatLonSlippy(std::uint32_t x, std::uint32_t ySlipp
 } // namespace
 
 aviation::geometry::Bounds<double> Camera::visibleBbox() const noexcept {
-    std::array<storage::TileKey, 16> tiles{};
+    std::array<storage::TileKey, aviation::geo::Camera::kMaxVisibleTiles> tiles{};
     std::size_t n = 0;
     visibleTiles(tiles, n);
     if (n == 0) {
@@ -169,20 +185,11 @@ aviation::geometry::Bounds<double> Camera::visibleBbox() const noexcept {
 // Step 12 — worldToScreen projection.
 //
 // Projects (lat, lon) to viewport-pixel coords (sx, sy) by computing the
-// slippy-map world delta from the camera center, scaling by the standard
-// 256 px per tile (derived from the actual visible-tile set returned by
-// `visibleTiles`), then optionally rotating by `headingOffsetRad` around
-// the viewport centre. Used by:
+// slippy-map world delta from the camera center, scaling by the
+// px-per-world-unit factor that matches the tile/airspace/obstacle
+// renderers, then optionally rotating by `headingOffsetRad` around the
+// viewport centre. Used by:
 //   - OwnshipTracker::applyToCamera to decide whether to snap recenter.
-//   - OwnshipRenderer::drawFrame to position the chevron.
-//
-// Pixel-scale derivation: at integer zoom zi, the slippy world is `scale`
-// tiles wide and `scale` tiles tall. Each tile renders at 256 px on
-// screen. The camera width shows some number of tiles — derived from
-// `visibleTiles()` (4 wide at zoom <= 13, 8 wide at zoom 14-15). The
-// pixel scale is `scale * 256 / tilesAcross`, so a point delta of one
-// tile-grid unit at zoom 11 = scale=2048 tiles-wide world = one full
-// camera width = 1024 px on a 1024-wide viewport.
 void Camera::worldToScreen(double lat, double lon,
                            double& outSx, double& outSy) const noexcept {
     if (width == 0u || height == 0u) {
@@ -201,35 +208,19 @@ void Camera::worldToScreen(double lat, double lon,
     worldCoords(lat, lon, wx, wy);
     worldCoords(this->lat, this->lon, camWx, camWy);
 
-    // Derive tilesAcross from the actual visible-tile set so the
-    // pixel-per-tile-grid-unit matches what the renderer draws.
-    // visibleTiles emits 4 wide at zoom <= 13 and 8 wide at zoom 14-15
-    // (capped at 16 entries total). We use sqrt(n) as a robust
-    // approximation since the set is roughly square (5×5 walk at low
-    // zoom capped to 16 = 4×4).
-    std::array<storage::TileKey, 16> tiles{};
-    std::size_t nVisible = 0;
-    visibleTiles(tiles, nVisible);
-    // Default fallback (empty visibleTiles) matches the Task 3
-    // placeholder so behaviour is consistent when the renderer hasn't
-    // run yet.
-    double tilesAcross = 4.0;
-    if (nVisible > 0) {
-        // Square-ish layout: tilesAcross = sqrt(nVisible), rounded.
-        // 16 tiles → 4 across; 25 tiles (uncapped 5x5 walk) → 5 across
-        // (capped to 4 here per visibleTiles' clamp).
-        const double sq = std::sqrt(static_cast<double>(nVisible));
-        tilesAcross = std::max(1.0, std::round(sq));
-        // visibleTiles caps at 16 entries (4×4 at zoom <= 13) so the
-        // rounded sqrt never exceeds 4 in practice. Clamp defensively.
-        if (tilesAcross > 4.0) tilesAcross = 4.0;
-    }
-
-    constexpr double kTileSizePx = 256.0;
-    const double pxPerTileGridUnit = scale * kTileSizePx / tilesAcross;
-
-    const double dxPx = (wx - camWx) * pxPerTileGridUnit;
-    const double dyPx = (wy - camWy) * pxPerTileGridUnit; // y grows down
+    // Pixel-per-world-unit matches the tile/airspace/obstacle renderers.
+    // TileRenderer draws each tile in clip space via
+    // `kClipPerWorldUnit = scale / 2`; the GL viewport is 2 clip units
+    // wide, so 1 clip unit = width/2 px. Combined:
+    //   1 world unit  =  scale/2 clip units  =  scale * width / 4 px
+    // The previous `scale * 256 / tilesAcross` formula was off by
+    // 5x (tilesAcross=5 for the 5x5 visible grid, but the layout
+    // makes each tile = width/4 px, not width/5 px), so the chevron
+    // drifted at 1/5 the expected speed and looked "stuck at centre"
+    // for small pan deltas.
+    const double pxPerWorldUnit = scale * static_cast<double>(width) / 4.0;
+    const double dxPx = (wx - camWx) * pxPerWorldUnit;
+    const double dyPx = (wy - camWy) * pxPerWorldUnit; // y grows down
 
     outSx = static_cast<double>(width)  / 2.0 + dxPx;
     outSy = static_cast<double>(height) / 2.0 + dyPx;
@@ -256,6 +247,131 @@ void Camera::worldToScreen(double lat, double lon,
 void Camera::setHeadingOffsetDeg(double headingDeg) noexcept {
     constexpr double kPi = 3.14159265358979323846;
     headingOffsetRad = headingDeg * (kPi / 180.0);
+}
+
+void Camera::screenToLatLon(double sx, double sy,
+                            double& outLat, double& outLon) const noexcept {
+    if (width == 0u || height == 0u) {
+        outLat = 0.0;
+        outLon = 0.0;
+        return;
+    }
+
+    // Step 1: undo the heading-up rotation (if any).
+    // worldToScreen rotates by -headingOffsetRad (CW); we rotate by
+    // +headingOffsetRad (CCW) to get back to the north-up pixel space.
+    double px = sx;
+    double py = sy;
+    if (headingOffsetRad != 0.0) {
+        const double cx = static_cast<double>(width)  / 2.0;
+        const double cy = static_cast<double>(height) / 2.0;
+        const double rx = px - cx;
+        const double ry = py - cy;
+        const double c = std::cos(headingOffsetRad);
+        const double s = std::sin(headingOffsetRad);
+        // Rotate CCW: (rx, ry) -> (c*rx - s*ry, s*rx + c*ry)
+        px = cx + c * rx - s * ry;
+        py = cy + s * rx + c * ry;
+    }
+
+    // Step 2: pixel delta from viewport centre.
+    const double dxPx = px - static_cast<double>(width)  / 2.0;
+    const double dyPx = py - static_cast<double>(height) / 2.0;
+
+    // Step 3: invert the px-per-world-unit factor from worldToScreen
+    // (scale * width / 4) to recover the world-space delta.
+    int zi = static_cast<int>(zoom);
+    if (zi < 0)  zi = 0;
+    if (zi > 30) zi = 30;
+    const double scale = static_cast<double>(1ULL << zi);
+    const double pxPerWorldUnit = scale * static_cast<double>(width) / 4.0;
+
+    const double dxWorld = dxPx / pxPerWorldUnit;
+    const double dyWorld = dyPx / pxPerWorldUnit;
+
+    // Step 4: camera centre world coords + delta -> target world coords.
+    double camWx = 0.0, camWy = 0.0;
+    worldCoords(lat, lon, camWx, camWy);
+    const double wx = camWx + dxWorld;
+    const double wy = camWy + dyWorld;
+
+    // Step 5: world coords -> lat/lon via the existing inverse.
+    latLon(wx, wy, outLat, outLon);
+}
+
+void Camera::applyPixelScroll(double dxPx, double dyPx) noexcept {
+    if (width == 0u) {
+        // Camera not yet sized; nothing to do.
+        return;
+    }
+    // Match the worldToScreen projection's px-per-slippy-unit factor.
+    // Integer zoom z -> scale = 1 << z tiles per world edge; the
+    // projection renders 4 tiles across the viewport, so 1 world unit
+    // (full slippy [0, 1] range) = scale * width / 4 pixels. Floor the
+    // zoom (matches worldCoords + visibleTiles).
+    const int zi = static_cast<int>(std::floor(zoom + 1e-9));
+    if (zi < 0) return;
+    if (zi > 30) return; // avoid shift overflow
+    const double scale = static_cast<double>(1ULL << zi);
+    const double pxPerSlippyUnit = scale * static_cast<double>(width) / 4.0;
+
+    // Mercator compression: 1 px of vertical screen movement at
+    // latitude L covers 1/cos(L) times more degrees of lat than 1 px
+    // at the equator. Without the cos(L) factor, a vertical pan at
+    // lat=-25.7 (Hartbeespoort) overshoots by ~11% and the ownship
+    // icon appears to drift on the Y axis as the camera moves.
+    const double cosLat = std::cos(lat * (kPi / 180.0));
+    const double safeCosLat = (std::fabs(cosLat) < 1e-6) ? 1e-6 : cosLat;
+
+    // X (lon) is linear in slippy-x; Y (lat) gets the cos(lat) factor.
+    // Sign convention = "content follows finger": camera moves
+    // OPPOSITE to the finger, so right drag -> lon decreases, down
+    // drag -> lat decreases.
+    lon += dxPx * 360.0 / pxPerSlippyUnit;
+    lat -= dyPx * 360.0 * safeCosLat / pxPerSlippyUnit;
+
+    // Clamp latitude to Mercator valid range; wrap longitude.
+    if (lat >  85.0) lat =  85.0;
+    if (lat < -85.0) lat = -85.0;
+    if (lon >  180.0) lon -= 360.0;
+    if (lon < -180.0) lon += 360.0;
+}
+
+void Camera::worldToClip(double lat, double lon,
+                         double& outCx, double& outCy) const noexcept {
+    // Matches the projection TileRenderer uses for its tile quads.
+    // Integer zoom z -> the slippy world is `scale = 1 << z` tiles per
+    // side. 4 tiles span clip width 2 (the full viewport), so 1 world
+    // unit (full world) -> scale/2 clip units. Y is flipped: positive
+    // clip y is up, while slippy y grows downward.
+    const int zi = static_cast<int>(zoom);
+    const int z = (zi < 0) ? 0 : (zi > 30 ? 30 : zi);
+    const double scale = static_cast<double>(1ULL << z);
+    const double kClipPerWorldUnit = scale / 2.0;
+
+    double wx = 0.0, wy = 0.0;
+    double camWx = 0.0, camWy = 0.0;
+    worldCoords(lat, lon, wx, wy);
+    worldCoords(this->lat, this->lon, camWx, camWy);
+
+    double cx = (wx - camWx) * kClipPerWorldUnit;
+    double cy = -(wy - camWy) * kClipPerWorldUnit;
+
+    // Heading-up rotation: rotate the world CCW math by +headingOffsetRad
+    // in the y-up clip frame so the aircraft's heading points up on
+    // screen. The tile, airspace, obstacle, and terrain renderers all
+    // use this projection, so they rotate together as a single world.
+    if (headingOffsetRad != 0.0) {
+        const double c = std::cos(headingOffsetRad);
+        const double s = std::sin(headingOffsetRad);
+        const double rcx = c * cx - s * cy;
+        const double rcy = s * cx + c * cy;
+        cx = rcx;
+        cy = rcy;
+    }
+
+    outCx = cx;
+    outCy = cy;
 }
 
 } // namespace aviation::geo

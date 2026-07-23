@@ -178,16 +178,11 @@ namespace {
 void applyEvent(aviation::geo::Camera& cam, const InputEvent& e,
                 aviation::geo::TileFetchQueue* /*tileQueue*/) noexcept {
     if (e.kind == InputEvent::Kind::Scroll) {
-        // Convert pixel deltas to lat/lon (signed degree space).
-        // MapGLSurfaceView applies the per-zoom pixel-to-degree scale
-        // on the Java side, so dx/dy arrive in degree units.
-        cam.lon -= e.dx;
-        cam.lat -= e.dy;
-        // Clamp to Web Mercator valid range.
-        if (cam.lat >  85.0) cam.lat =  85.0;
-        if (cam.lat < -85.0) cam.lat = -85.0;
-        if (cam.lon >  180.0) cam.lon -= 360.0;
-        if (cam.lon < -180.0) cam.lon += 360.0;
+        // e.dx, e.dy are raw screen-pixel deltas (positive = right/down).
+        // The Camera handles the pixel-to-degree conversion, including
+        // the Mercator cos(lat) factor for vertical panning so the
+        // ownship icon stays locked to GPS as the camera moves.
+        cam.applyPixelScroll(e.dx, e.dy);
     } else { // Scale
         cam.zoom *= e.dy;
         if (cam.zoom < aviation::geo::kMinZoom) cam.zoom = aviation::geo::kMinZoom;

@@ -15,7 +15,8 @@
 //
 // Project coordinate convention: north-positive latitude, East-positive
 // longitude (matches `geometry::kSAFrame{-35, -22, 16, 33}` and the
-// slippy inverse projection). The default values place the camera on FAGC.
+// slippy inverse projection). The default values place the camera on
+// Hartbeespoort, South Africa (-25.7333, 27.8833).
 
 #pragma once
 
@@ -29,9 +30,9 @@
 namespace aviation::geo {
 
 struct Camera {
-    double         lat   = -26.1392;   // FAGC, north-positive (matches kSAFrame)
-    double         lon   =  28.2460;
-    double         zoom  = 11.0;
+    double         lat   = -25.7333;   // Hartbeespoort, South Africa
+    double         lon   =  27.8833;
+    double         zoom  = 10.0;
     std::uint32_t  width = 0;
     std::uint32_t height = 0;
 
@@ -45,10 +46,13 @@ struct Camera {
     void latLon(double worldX, double worldY,
                 double& lat, double& lon) const noexcept;
 
-    // Visible tile set, bounded to 16 entries (4x4 at zoom <= 13,
-    // 8x4 at zoom 14-15). `out` is filled; `n` is the count actually
-    // populated (1..16). The Y-axis flip for MBTiles is applied here.
-    void visibleTiles(std::array<storage::TileKey, 16>& out,
+    // Visible tile set — exactly 25 entries (5x5) at all zooms. The
+    // grid is centred on the camera so the renderer can stretch it
+    // uniformly to fill the viewport without sub-tile camera offset.
+    // `out` is filled; `n` is the count actually populated (25). The
+    // Y-axis flip for MBTiles is applied here.
+    static constexpr std::size_t kMaxVisibleTiles = 25;
+    void visibleTiles(std::array<storage::TileKey, kMaxVisibleTiles>& out,
                       std::size_t& n) const noexcept;
 
     // Returns the lat/lon bounding box of the visible viewport at integer
@@ -73,14 +77,54 @@ struct Camera {
 
     // Project (lat, lon) -> viewport-pixel coords (sx, sy). Used by
     // OwnshipTracker to decide whether the ownship is on-screen, and
-    // by OwnshipRenderer to position the chevron. Honours headingOffsetRad
+    // by the engine to project lat/lon back to viewport pixels.
+    // Honours headingOffsetRad
     // so the chevron stays axis-aligned when the world is rotated under it.
     void worldToScreen(double lat, double lon,
                        double& outSx, double& outSy) const noexcept;
 
+    // Project (lat, lon) -> camera-relative clip-space coords (cx, cy).
+    // Mirrors the projection the tile renderer uses: 4 world tile-grid
+    // units at integer zoom z span clip width 2 (the full viewport).
+    // World overlays (airspaces, obstacles, terrain) call this so they
+    // stay aligned with the tile map as the camera pans/zooms. Honours
+    // `headingOffsetRad` so all four world layers (tiles, airspaces,
+    // obstacles, terrain) rotate together as a single world in
+    // heading-up mode. The tile renderer inlines the same math for
+    // perf (per-corner worldCoords would be wasted work) — keep that
+    // inline copy in sync with this one.
+    void worldToClip(double lat, double lon,
+                     double& outCx, double& outCy) const noexcept;
+
     // Set heading-up rotation from a heading in degrees. 0 deg = north up,
     // 90 deg = east up, etc. Internally converts to radians.
     void setHeadingOffsetDeg(double headingDeg) noexcept;
+
+    // Inverse projection: viewport pixel (sx, sy) -> lat/lon.
+    // Inverts worldToScreen so callers can convert a screen tap back to
+    // geographic coordinates (used by the regional-download bounding-box).
+    // Honours headingOffsetRad: the inverse rotation is applied when the
+    // world is in heading-up mode so the returned lat/lon matches the
+    // geographic north-south axis.
+    void screenToLatLon(double sx, double sy,
+                        double& outLat, double& outLon) const noexcept;
+
+    // Apply a screen-pixel scroll to the camera. dxPx / dyPx are the
+    // raw Android pixel deltas (positive = right/down in screen space).
+    // "Content follows finger": the camera moves OPPOSITE to the finger
+    // — right drag -> lon decreases, down drag -> lat decreases.
+    //
+    // The Y path multiplies by cos(camLat) to correct for Mercator
+    // compression: 1 px of vertical screen movement at lat L covers
+    // 1/cos(L) more degrees of lat than 1 px at the equator, because
+    // the slippy-y axis is compressed by Mercator at higher latitudes.
+    // Without this factor, vertical panning at mid/high latitudes
+    // moves the camera too far and the ownship icon appears to drift
+    // on the Y axis as the camera moves.
+    //
+    // Clamps lat to (-85, 85) and wraps lon to (-180, 180). No-op if
+    // width == 0 (camera not yet sized) or zoom is out of range.
+    void applyPixelScroll(double dxPx, double dyPx) noexcept;
 };
 
 inline constexpr double kMinZoom = 5.0;

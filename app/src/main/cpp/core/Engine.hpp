@@ -41,9 +41,9 @@
 // Step 12 adds ownship tracking. The Java LocationProvider feeds
 // GPS + compass into `setOwnship`, which writes to a thread-safe
 // OwnshipStore; `tick(dtMs)` reads the snapshot, applies follow-mode
-// smoothing and heading-up rotation to the camera via OwnshipTracker,
-// then draws the ownship chevron + off-screen edge arrow via
-// OwnshipRenderer (allocated lazily on the first `initGl`).
+// smoothing and heading-up rotation to the camera via OwnshipTracker.
+// The GPS / heading signal is then surfaced to the UI via the JNI
+// status string (`nativeOwnshipState`); nothing is rendered in GL.
 //
 // Step 13 adds the async tile-fetch worker. `setCamera` / `enqueueInput`
 // bump a `cameraGeneration_` counter; in-flight tile requests with an
@@ -57,9 +57,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "core/OwnshipTracker.hpp"
 #include "geo/OwnshipStore.hpp"
+#include "parser/ObstacleTypes.hpp"
 
 struct ANativeWindow;
 
@@ -143,7 +145,10 @@ struct TerrainState {
 };
 
 // A single input gesture (touch scroll or pinch scale) — Step 8 /
-// Task 6. dx/dy are pixel deltas for Scroll, factor for Scale.
+// Task 6. dx/dy for Scroll are raw screen-pixel deltas (positive =
+// right/down in screen space); the engine converts them to lat/lon
+// inside Camera::applyPixelScroll using the live camera state. For
+// Scale, dx is ignored and dy is the zoom factor.
 struct InputEvent {
     enum class Kind { Scroll, Scale };
     Kind   kind = Kind::Scroll;
@@ -217,6 +222,13 @@ public:
 
     /// Cached SACAA CSV text from nativeOpenObstaclesDatabase.
     std::string pendingObstacleText_;
+
+    /// Pre-parsed obstacle records queued by the JNI worker thread.
+    /// Either the text path (pendingObstacleText_) or the records path
+    /// (pendingObstacleRecords_) is active for a given load — the
+    /// worker thread takes the records path to avoid the 2+ second
+    /// parse on the GL thread.
+    std::vector<aviation::parser::Obstacle> pendingObstacleRecords_;
 
     // Replace the camera state (lat / lon / zoom). Thread-safe via
     // `cameraMutex_` (acquired briefly). Out-of-range zoom is clamped
@@ -302,6 +314,16 @@ public:
     // hand them to the engine here (bypassing std::ifstream, which
     // cannot open Android assets).
     bool openObstaclesDatabaseFromText(const std::string& text) noexcept;
+
+    // Open a pre-parsed SACAA obstacle record set as the obstacle source.
+    // The JNI worker thread calls this after it has finished the slow
+    // text->records parse off the GL thread; the engine just does the
+    // Quadtree insert (which is fast and is the part the GL thread was
+    // blocking on for 2+ seconds before). Wire-compatible with
+    // openObstaclesDatabaseFromText: it either applies immediately
+    // (if glState_ is up) or caches for tick() to apply.
+    bool openObstaclesDatabaseFromRecords(
+        const std::vector<aviation::parser::Obstacle>& records) noexcept;
 
     // Close the bundled obstacle source. Safe to call when the database
     // was never opened.

@@ -109,12 +109,16 @@ aviation::terrain::ElevationProvider    g_elevation;
 aviation::core::Engine                  g_engine;
 
 // Step 8 — last camera zoom written by nativeSetCamera, cached at the
-// JNI boundary so nativeEnqueueScroll can convert screen-pixel deltas
-// into lat/lon deltas via 360 / (256 * 2^zoom). The pixel-to-degree
-// math happens on the UI thread inside the JNI method so the engine
-// stays unit-clean (lat/lon only). Initialised to 11.0 (FAGC default)
-// so a scroll arriving before any nativeSetCamera still produces a
-// sensible degree delta at the project default zoom.
+// JNI boundary. The original use was to let `nativeEnqueueScroll`
+// convert screen-pixel deltas into lat/lon deltas without crossing
+// the GL thread; the current scroll path consumes raw pixel deltas
+// and does the conversion on the engine side (see
+// Camera::applyPixelScroll), where it can use the camera's lat for
+// the Mercator cos(lat) factor. The variable is preserved as a
+// UI-thread snapshot of the current zoom — handy for any future JNI
+// path that needs the zoom without a JNI hop. Initialised to 11.0
+// (FAGC default) so any read before the first nativeSetCamera still
+// gets a sensible value.
 double g_currentZoom = 11.0;
 
 // Bridge the aviation::core C++ façade to the Java side.
@@ -519,9 +523,12 @@ Java_com_openflightp_MainActivity_nativeDrawTiles(JNIEnv*, jclass) {
 // Replace the engine's camera state. `lat` is north-positive
 // (project convention; matches `geometry::kSAFrame{-35, -22, 16, 33}`
 // and the slippy inverse projection). `zoom` is clamped to
-// [kMinZoom, kMaxZoom] by the engine. Caches the zoom in
-// `g_currentZoom` so the UI thread's `nativeEnqueueScroll` can
-// compute the pixel-to-degree ratio without crossing the GL thread.
+// [kMinZoom, kMaxZoom] by the engine. Also cached in `g_currentZoom`
+// for the (legacy) pixel-to-degree ratio used by `nativeEnqueueScroll`
+// — the new code path consumes raw pixel deltas and does the
+// conversion on the engine side, but `g_currentZoom` remains as a
+// UI-thread snapshot for any future code that needs to know the
+// current zoom without a JNI hop.
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeSetCamera(JNIEnv*, jclass,
                                                   jdouble lat, jdouble lon,
@@ -533,44 +540,22 @@ Java_com_openflightp_MainActivity_nativeSetCamera(JNIEnv*, jclass,
 }
 
 // Append a 2D pan input event (in screen pixels). The pixel-to-degree
-// conversion happens here on the UI thread using the cached
-// `g_currentZoom` so the engine stays unit-clean (lat/lon only).
-// At zoom z the world is `256 * 2^z` pixels wide, so
-// `degrees_per_pixel = 360 / (256 * 2^z)`. Latitude and longitude
-// are approximated with the same factor — accurate enough at the
-// project's [5, 15] zoom band (the cos(lat) longitude correction is
-// negligible at typical mid-latitude values).
+// conversion happens on the engine side in Camera::applyPixelScroll
+// using the live camera state (lat / lon / zoom / width), so the
+// JNI layer is unit-agnostic and the conversion can use the
+// Mercator cos(lat) factor for vertical pans.
+//
+// Sign convention: distanceX is (e1.x - e2.x) in Android's onScroll,
+// so a finger drag to the RIGHT arrives as NEGATIVE dx. applyPixelScroll
+// flips the X sign internally so the "content follows finger" model
+// (right drag -> camera moves WEST) is preserved.
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeEnqueueScroll(JNIEnv*, jclass,
                                                       jdouble dx, jdouble dy) {
-    // Clamp zoom to the engine's valid band so a stray value (or
-    // the uninitialised default) doesn't blow the conversion factor.
-    double z = g_currentZoom;
-    if (z < 5.0) z = 5.0;
-    if (z > 15.0) z = 15.0;
-    const int zi = static_cast<int>(z);
-    // 2^zi via shift, clamped to [32, 2^15] (the spec range).
-    const std::uint32_t worldPx = static_cast<std::uint32_t>(256)
-                                  << (zi & 31);
-    // distanceX is (e1.x - e2.x), so a finger drag to the RIGHT
-    // arrives as NEGATIVE dx in onScroll. The Y path (lat) already
-    // does the "content follows finger" model correctly (finger up
-    // -> content up). For consistency the X path needs the SAME
-    // model: finger right -> content right -> camera moves WEST
-    // (cam.lon decreases) -> content that was east scrolls in
-    // from the right. The default raw conversion would make
-    // cam.lon INCREASE on a right drag (opposite of the Y model),
-    // so we negate the X delta here. (The latitude path is left
-    // unchanged; the user's empirical feedback is that Y is
-    // correct and X is reversed.)
-    const double dLon = -static_cast<double>(dx) * 360.0
-                        / static_cast<double>(worldPx);
-    const double dLat = static_cast<double>(dy) * 360.0
-                        / static_cast<double>(worldPx);
     aviation::core::InputEvent ev;
     ev.kind = aviation::core::InputEvent::Kind::Scroll;
-    ev.dx   = dLon;
-    ev.dy   = dLat;
+    ev.dx   = static_cast<double>(dx);
+    ev.dy   = static_cast<double>(dy);
     g_engine.enqueueInput(ev);
 }
 

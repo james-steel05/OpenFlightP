@@ -305,6 +305,22 @@ add_executable(camera_visible_bbox_test camera_visible_bbox_test.cpp)
 target_link_libraries(camera_visible_bbox_test PRIVATE aviation_host)
 add_test(NAME camera_visible_bbox_test COMMAND camera_visible_bbox_test)
 
+# Camera::applyPixelScroll: pixel-to-deg conversion for touch pans,
+# including the Mercator cos(lat) factor that prevents Y-axis drift
+# of the ownship icon as the camera moves.
+add_executable(camera_apply_pixel_scroll_test
+               camera_apply_pixel_scroll_test.cpp)
+target_link_libraries(camera_apply_pixel_scroll_test PRIVATE aviation_host)
+add_test(NAME camera_apply_pixel_scroll_test
+         COMMAND camera_apply_pixel_scroll_test)
+
+# End-to-end Y-drift verification: simulates per-frame panning and
+# checks that the icon's screen Y doesn't drift when the user pans
+# horizontally (the exact user-reported failure mode).
+add_executable(camera_y_drift_e2e_test camera_y_drift_e2e_test.cpp)
+target_link_libraries(camera_y_drift_e2e_test PRIVATE aviation_host)
+add_test(NAME camera_y_drift_e2e_test COMMAND camera_y_drift_e2e_test)
+
 # Step 10 / Task 2 — ObstacleStore bbox query test (5 synthetic obstacles).
 add_executable(obstacle_bbox_test obstacle_bbox_test.cpp)
 target_link_libraries(obstacle_bbox_test PRIVATE aviation_host)
