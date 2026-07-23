@@ -200,6 +200,57 @@ int main() {
                    "Y pan at lat=-60: icon Y delta == -100 px (cos asymmetry)");
     }
 
+    // (7) User-reported scenario: Free mode + vertical drag.
+    //     User has Follow OFF (free pan) and drags vertically. The
+    //     camera moves in lat, the icon (at the fixed GPS) moves on Y
+    //     (opposite of finger direction), and X is stable. This is the
+    //     expected behavior of "content follows finger" in Free mode.
+    //     If the user wants the icon to stay at the center, they
+    //     need to switch to Follow mode (OwnshipTracker::applyToCamera
+    //     smooths the camera to the GPS in Follow mode, keeping the
+    //     icon at the viewport center).
+    {
+        Camera cam;
+        cam.lat = kCamLat;
+        cam.lon = kCamLon;
+        cam.zoom = kZoom;
+        cam.width = kW;
+        cam.height = kH;
+        double sx0 = 0.0, sy0 = 0.0;
+        cam.worldToScreen(kGpsLat, kGpsLon, sx0, sy0);
+        // Drag down 100 px.
+        cam.applyPixelScroll(0.0, 100.0);
+        double sx1 = 0.0, sy1 = 0.0;
+        cam.worldToScreen(kGpsLat, kGpsLon, sx1, sy1);
+        // Icon moves on Y (opposite of finger direction), X is stable.
+        CHECK_NEAR(sx1 - sx0, 0.0, 1e-3,
+                   "Free + Y drag: icon X stable (no X drift)");
+        CHECK_NEAR(sy1 - sy0, -100.0, 0.5,
+                   "Free + Y drag: icon Y moves with world (content follows finger)");
+    }
+
+    // (8) User-reported scenario: Free mode + horizontal drag. Icon
+    //     moves on X, Y is stable.
+    {
+        Camera cam;
+        cam.lat = kCamLat;
+        cam.lon = kCamLon;
+        cam.zoom = kZoom;
+        cam.width = kW;
+        cam.height = kH;
+        double sx0 = 0.0, sy0 = 0.0;
+        cam.worldToScreen(kGpsLat, kGpsLon, sx0, sy0);
+        // Drag right 100 px.
+        cam.applyPixelScroll(-100.0, 0.0);
+        double sx1 = 0.0, sy1 = 0.0;
+        cam.worldToScreen(kGpsLat, kGpsLon, sx1, sy1);
+        // Icon moves on X (opposite of finger direction), Y is stable.
+        CHECK_NEAR(sx1 - sx0, +100.0, 1e-3,
+                   "Free + X drag: icon X moves with world (content follows finger)");
+        CHECK_NEAR(sy1 - sy0, 0.0, 1e-3,
+                   "Free + X drag: icon Y stable (no Y drift)");
+    }
+
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;
