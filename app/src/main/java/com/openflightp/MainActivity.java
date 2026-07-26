@@ -269,7 +269,6 @@ public class MainActivity extends AppCompatActivity {
         // corners can be re-projected on every camera change.
         alertStackView = binding.alertStack;
         coneOverlayView = binding.coneOverlay;
-        sAlertsInstance = this;
         if (coneOverlayView != null) {
             coneOverlayView.setProjector(new ConeOverlayView.Projector() {
                 @Override public float[] project(double lat, double lon) {
@@ -606,10 +605,6 @@ public class MainActivity extends AppCompatActivity {
         // this point onAerodromeTap is a no-op even if a stray tap
         // event lands on the GLSurfaceView during teardown.
         sInstance = null;
-        // Step 8 — also clear the alerts-singleton. The probe holds
-        // no native refs but a stale sAlertsInstance after a destroy
-        // would mis-route the next MainActivity's JNI calls.
-        sAlertsInstance = null;
         super.onDestroy();
     }
 
@@ -1054,24 +1049,6 @@ public class MainActivity extends AppCompatActivity {
                     pose.headingDeg, true));
         }
     }
-
-    /**
-     * Singleton accessor for the JNI surface that the
-     * {@link AlertEvaluator} uses. MainActivity registers
-     * itself in onCreate so the evaluator can call the static
-     * native methods without an instance indirection.
-     *
-     * <p>Note: the brief named this field {@code INSTANCE} +
-     * {@code instance()}, but the activity already exposes a
-     * package-private {@code static MainActivity instance()}
-     * (returning {@code sInstance}) which is the source of
-     * truth for the static {@code onAerodromeTap} /
-     * {@code onNavaidTap} entry points. Renamed to
-     * {@code sAlertsInstance} / {@code alertsInstance()} so the
-     * two singletons don't collide.
-     */
-    private static MainActivity sAlertsInstance;
-    public static MainActivity alertsInstance() { return sAlertsInstance; }
 
     /**
      * A standard {@link AlertEvaluator.MainActivityProbe} that

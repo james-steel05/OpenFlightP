@@ -92,12 +92,6 @@ public final class AlertStackView extends LinearLayout {
         ((TextView) card.findViewById(
                 com.openflightp.R.id.alert_card_bearing))
                 .setText(bearingArrow(a.bearingDeg));
-        ((TextView) card.findViewById(
-                com.openflightp.R.id.alert_card_subtitle))
-                .setText(String.format(Locale.US,
-                        "%.0fft AGL · clearance %.0fft",
-                        a.clearanceFt * -1 + 0, /* never; see below */
-                        a.clearanceFt));
         // We don't have obstacle.heightAGL on the wire (only
         // heightMSL). For first cut the subtitle shows the
         // clearance directly; heightAGL can be added in Task 11
