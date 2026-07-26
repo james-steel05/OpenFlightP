@@ -734,6 +734,7 @@ public class MainActivity extends AppCompatActivity {
             locationProvider.onPause();
         }
         nativeSetOwnship(0.0, 0.0, 0.0, 0.0, false);
+        nativeSetOwnshipAltitude(0.0);
 
         super.onPause();
     }
@@ -839,8 +840,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onOwnshipFromGps(double lat, double lon, double headingDeg,
-                                  double speedMps, boolean valid) {
+                                  double speedMps, double altitudeMSLFt,
+                                  boolean valid) {
         nativeSetOwnship(lat, lon, headingDeg, speedMps, valid);
+        // Altitude feeds the alerts pipeline's clearance math
+        // (ownship.altitudeMSL - obstacle.heightMSL). Without
+        // this call the alt stays at 0.0 and every in-cone
+        // obstacle fires RED.
+        nativeSetOwnshipAltitude(altitudeMSLFt);
     }
 
     @Override
@@ -1041,12 +1048,22 @@ public class MainActivity extends AppCompatActivity {
                               System.currentTimeMillis());
         if (alertStackView != null) {
             alertStackView.setAlerts(alertStore.alerts());
+            // activity_main.xml declares the stack visibility="gone"
+            // so an empty cone is invisible at first launch; the
+            // first tickAlerts() that fires (now that the user has
+            // opened Alerts and the store exists) flips it visible.
+            alertStackView.setVisibility(View.VISIBLE);
         }
         if (coneOverlayView != null && alertStore.isConeVisible()) {
             coneOverlayView.setConeFromOwnship(
                 new AlertEvaluator.OwnshipPose(
                     pose.lat, pose.lon, pose.altitudeMSLFt,
                     pose.headingDeg, true));
+            // Same story as the stack above: gone-by-default in the
+            // XML, first tickAlerts() makes it visible. setVisibility
+            // is a no-op when the view is already visible, so this
+            // is safe on every subsequent tick.
+            coneOverlayView.setVisibility(View.VISIBLE);
         }
     }
 
@@ -1085,18 +1102,21 @@ public class MainActivity extends AppCompatActivity {
      * into a {@link AlertStackView.OwnshipStateLite}.
      * Returns null if the format doesn't match the expected
      * shape (GPS not yet available). Format:
-     * {@code "ownship: LL.LLLL, LLL.LLLL  hd=DDD.D°  sp=DDDD.Dm/s"}.
+     * {@code "ownship: LL.LLLL, LLL.LLLL  hd=DDD.D°  sp=DDDD.Dm/s  alt=AAAAAAA.Aft"}.
      *
      * <p>The C++ format emits a SPACE after the leading colon
      * (so parts[0] is just {@code "ownship:"} and the lat/lon
      * are split across parts[1]/parts[2] on a whitespace
      * split). Strip the "ownship:" prefix including the
      * optional trailing whitespace, then the original
-     * whitespace-split logic applies. Speed is parsed-but-
-     * discarded: the cone overlay only needs heading, and
-     * the stack view's {@code bearingDeg} is the obstacle's
-     * bearing offset from the ownship heading, not the
-     * ground speed.
+     * whitespace-split logic applies. Speed and altitude
+     * are both parsed: speed is currently discarded (the
+     * cone overlay only needs heading, and the stack view's
+     * {@code bearingDeg} is the obstacle's bearing offset
+     * from the ownship heading, not the ground speed) but
+     * altitude is required — without it the alerts
+     * classifier treats every in-cone obstacle as
+     * ground-level and fires RED for everything.
      */
     private AlertStackView.OwnshipStateLite parseOwnshipState(String s) {
         if (s == null) return null;
@@ -1120,6 +1140,7 @@ public class MainActivity extends AppCompatActivity {
             // parts[1] = "lon"
             // parts[2] = "hd=DDD.D°"
             // parts[3] = "sp=DDDD.Dm/s"
+            // parts[4] = "alt=AAAAAAA.Aft"
             if (parts.length < 4) return null;
             final String coords = parts[0];
             final int comma = coords.indexOf(',');
@@ -1133,8 +1154,21 @@ public class MainActivity extends AppCompatActivity {
             if (degIdx < 0) return null;
             final double heading = Double.parseDouble(
                 hdStr.substring(eq + 1, degIdx).trim());
+            // Altitude: optional 5th part. Default to 0.0 if
+            // missing (older format). Treated as "on the
+            // ground" by the classifier — see the conservative
+            // failure-mode comment in LocationProvider.
+            double altitudeMSLFt = 0.0;
+            if (parts.length >= 5) {
+                final String altStr = parts[4];
+                final int altEq = altStr.indexOf('=');
+                if (altEq >= 0) {
+                    altitudeMSLFt = Double.parseDouble(
+                        altStr.substring(altEq + 1).replace("ft", "").trim());
+                }
+            }
             return new AlertStackView.OwnshipStateLite(
-                lat, lon, /* altitude */ 0.0, heading, System.currentTimeMillis());
+                lat, lon, altitudeMSLFt, heading, System.currentTimeMillis());
         } catch (RuntimeException e) {
             return null;
         }
@@ -1320,6 +1354,12 @@ public class MainActivity extends AppCompatActivity {
     public static native void nativeSetOwnship(double lat, double lon,
                                                double headingDeg, double speedMps,
                                                boolean valid);
+    /** Altitude-only writer. Called from
+     *  {@link com.openflightp.ui.LocationProvider#onLocationChanged}
+     *  with the metres → feet-converted altitude. Lives on its
+     *  own native entry point so the existing 5-arg
+     *  {@link #nativeSetOwnship} signature is preserved. */
+    public static native void nativeSetOwnshipAltitude(double altitudeMSLFt);
     public static native void nativeSetFollowMode(int mode);
     public static native void nativeSetOrientationMode(int mode);
     public static native String nativeOwnshipState();

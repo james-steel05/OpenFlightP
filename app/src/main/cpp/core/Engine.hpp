@@ -417,6 +417,15 @@ public:
     bool setOwnship(double lat, double lon, double headingDeg,
                     double speedMps, bool valid) noexcept;
 
+    // Altitude-only writer; see OwnshipStore::setOwnshipAltitude.
+    // The Java LocationProvider calls this from onLocationChanged
+    // with the metres → feet-converted value, in parallel with
+    // the 5-arg setOwnship() above. Splitting altitude into its
+    // own writer avoids changing the 5-arg JNI signature (which
+    // would touch every C++ host test, the JNI surface, and the
+    // Java declaration in lock-step).
+    bool setOwnshipAltitude(double altitudeMSLFt) noexcept;
+
     // Enable or disable follow mode. In Follow mode, the camera centre
     // smoothly tracks the ownship lat/lon and snaps when off-screen.
     // Safe to call any time; safe from any thread (atomic-backed).

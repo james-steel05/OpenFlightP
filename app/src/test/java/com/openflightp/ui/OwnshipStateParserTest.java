@@ -11,21 +11,22 @@ import static org.junit.Assert.assertNull;
  * {@code nativeOwnshipState()}. If the C++ side changes the
  * format, this test fails immediately, BEFORE the parser
  * arrives broken in production. The format is exactly:
- * {@code "ownship: %.4f, %.4f  hd=%05.1f°  sp=%05.1fm/s"}.
+ * {@code "ownship: %.4f, %.4f  hd=%05.1f°  sp=%05.1fm/s  alt=%07.1fft"}.
  */
 public class OwnshipStateParserTest {
 
     @Test public void parsesCanonicalString() {
-        final String s = "ownship: -26.1333, 28.2400  hd=045.0°  sp=0125.0m/s";
+        final String s = "ownship: -26.1333, 28.2400  hd=045.0°  sp=0125.0m/s  alt=0005500.0ft";
         final AlertStackView.OwnshipStateLite p = parse(s);
         assertNotNull(p);
         assertEquals(-26.1333, p.lat, 1e-4);
         assertEquals(28.2400,  p.lon, 1e-4);
         assertEquals(45.0,     p.headingDeg, 1e-4);
+        assertEquals(5500.0,   p.altitudeMSLFt, 1e-4);
     }
 
     @Test public void southernHemisphere() {
-        final String s = "ownship: -33.9648, 18.6017  hd=180.0°  sp=0000.0m/s";
+        final String s = "ownship: -33.9648, 18.6017  hd=180.0°  sp=0000.0m/s  alt=0000000.0ft";
         final AlertStackView.OwnshipStateLite p = parse(s);
         assertNotNull(p);
         assertEquals(-33.9648, p.lat, 1e-4);
@@ -33,7 +34,7 @@ public class OwnshipStateParserTest {
     }
 
     @Test public void zeroHeading() {
-        final String s = "ownship: 0.0000, 0.0000  hd=000.0°  sp=0050.0m/s";
+        final String s = "ownship: 0.0000, 0.0000  hd=000.0°  sp=0050.0m/s  alt=0000000.0ft";
         final AlertStackView.OwnshipStateLite p = parse(s);
         assertNotNull(p);
         assertEquals(0.0, p.headingDeg, 1e-4);
@@ -46,6 +47,23 @@ public class OwnshipStateParserTest {
     @Test public void malformedReturnsNull() {
         assertNull(parse("nope"));
         assertNull(parse("ownship: x, y"));
+    }
+
+    /** Pins the altitude parse against the always-RED production
+     *  bug. With altitude=5500 ft and an obstacle at 5450 ft MSL
+     *  the clearance is 50 ft, which is RED. If the parser ever
+     *  drops the alt= field the result will be 0 ft (ownship on
+     *  the ground) and the test fails — same shape as the
+     *  production failure mode. */
+    @Test public void altitudeIsParsedNotZeroed() {
+        final String s = "ownship: -26.1333, 28.2400  hd=045.0°  sp=0125.0m/s  alt=0005500.0ft";
+        final AlertStackView.OwnshipStateLite p = parse(s);
+        assertNotNull(p);
+        // Explicit non-zero check — a value of 0.0 would mean
+        // the parser silently fell back to "no altitude" and the
+        // alert classifier would fire RED for every in-cone
+        // obstacle regardless of obstacle height.
+        assertEquals(5500.0, p.altitudeMSLFt, 1e-4);
     }
 
     /** Mirrors the parser in MainActivity.parseOwnshipState.
@@ -81,8 +99,21 @@ public class OwnshipStateParserTest {
             if (degIdx < 0) return null;
             final double heading = Double.parseDouble(
                 hdStr.substring(eq + 1, degIdx).trim());
+            // Optional 5th part: altitude in feet. Older format
+            // strings (or malformed data) leave the altitude at
+            // 0.0 — see the conservative failure-mode comment in
+            // MainActivity.parseOwnshipState.
+            double altitudeMSLFt = 0.0;
+            if (parts.length >= 5) {
+                final String altStr = parts[4];
+                final int altEq = altStr.indexOf('=');
+                if (altEq >= 0) {
+                    altitudeMSLFt = Double.parseDouble(
+                        altStr.substring(altEq + 1).replace("ft", "").trim());
+                }
+            }
             return new AlertStackView.OwnshipStateLite(
-                lat, lon, /* altitude */ 0.0, heading,
+                lat, lon, altitudeMSLFt, heading,
                 System.currentTimeMillis());
         } catch (RuntimeException e) {
             return null;

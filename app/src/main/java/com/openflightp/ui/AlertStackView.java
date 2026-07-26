@@ -65,6 +65,11 @@ public final class AlertStackView extends LinearLayout {
             if (i < want) {
                 bindCard(card, alerts.get(i));
                 card.setVisibility(VISIBLE);
+                // Spec §6.2: "Up to 5 visible; older ones fade out
+                // at 70% alpha." The newest (i == 0, drawn at the
+                // top of the vertical stack) stays full-alpha; all
+                // subsequent cards — newer → older — fade to 0.7.
+                card.setAlpha(i == 0 ? 1.0f : 0.7f);
             } else {
                 card.setVisibility(GONE);
             }

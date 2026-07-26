@@ -1152,6 +1152,19 @@ bool Engine::setOwnship(double lat, double lon, double headingDeg,
 #endif
 }
 
+bool Engine::setOwnshipAltitude(double altitudeMSLFt) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr || glState_->ownshipStore_ == nullptr) {
+        return false;
+    }
+    glState_->ownshipStore_->setOwnshipAltitude(altitudeMSLFt);
+    return true;
+#else
+    (void)altitudeMSLFt;
+    return false;
+#endif
+}
+
 void Engine::setFollowMode(FollowMode mode) noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (glState_ == nullptr) return;

@@ -15,6 +15,11 @@ void OwnshipStore::setOwnship(double lat, double lon, double headingDeg,
     ++updateCount_;
 }
 
+void OwnshipStore::setOwnshipAltitude(double altitudeMSLFt) noexcept {
+    std::lock_guard<std::mutex> lock(mu_);
+    state_.altitudeMSLFt = altitudeMSLFt;
+}
+
 OwnshipState OwnshipStore::snapshot() const noexcept {
     std::lock_guard<std::mutex> lock(mu_);
     return state_;

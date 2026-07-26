@@ -1204,6 +1204,22 @@ Java_com_openflightp_MainActivity_nativeSetOwnship(JNIEnv*, jclass,
                         valid == JNI_TRUE ? true : false);
 }
 
+// Altitude-only writer. Called by the Java LocationProvider
+// from onLocationChanged with the metres → feet-converted
+// altitude. Splitting altitude into its own JNI entry point
+// avoids changing the 5-arg nativeSetOwnship signature, which
+// keeps the existing C++ host tests, JNI, and Java surface
+// untouched. Without this writer, the ownship altitude
+// stays at 0.0 ft, the alert classifier computes a negative
+// clearance against every in-cone obstacle, and every alert
+// fires RED (the spec §1.4 violation this writer was added
+// to fix).
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetOwnshipAltitude(JNIEnv*, jclass,
+                                                           jdouble altitudeMSLFt) {
+    g_engine.setOwnshipAltitude(static_cast<double>(altitudeMSLFt));
+}
+
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeSetFollowMode(JNIEnv*, jclass, jint mode) {
     g_engine.setFollowMode(mode == 0
@@ -1349,7 +1365,7 @@ Java_com_openflightp_MainActivity_nativeSetActiveFlightPlan(JNIEnv*, jclass,
 }
 
 // Telemetry string for the ownship status line. Format:
-//   "ownship: lat, lon  hd=DDD.D°  sp=SSS.SSm/s"
+//   "ownship: lat, lon  hd=DDD.D°  sp=SSS.SSm/s  alt=AAAAAA.Aft"
 // Returns "ownship: --" before the first GPS fix lands.
 JNIEXPORT jstring JNICALL
 Java_com_openflightp_MainActivity_nativeOwnshipState(JNIEnv* env, jclass) {
@@ -1357,10 +1373,10 @@ Java_com_openflightp_MainActivity_nativeOwnshipState(JNIEnv* env, jclass) {
     if (!s.valid) {
         return env->NewStringUTF("ownship: --");
     }
-    char buf[160];
+    char buf[200];
     std::snprintf(buf, sizeof(buf),
-                  "ownship: %.4f, %.4f  hd=%05.1f°  sp=%05.1fm/s",
-                  s.lat, s.lon, s.headingDeg, s.speedMps);
+                  "ownship: %.4f, %.4f  hd=%05.1f°  sp=%05.1fm/s  alt=%07.1fft",
+                  s.lat, s.lon, s.headingDeg, s.speedMps, s.altitudeMSLFt);
     return env->NewStringUTF(buf);
 }
 

@@ -14,11 +14,12 @@
 namespace aviation::geo {
 
 struct OwnshipState {
-    double lat        = 0.0; // degrees, north-positive
-    double lon        = 0.0; // degrees, east-positive
-    double headingDeg = 0.0; // degrees, 0=N 90=E; -1.0 = unknown
-    double speedMps   = 0.0; // metres per second; 0 if unknown
-    bool   valid      = false; // false until first onLocationChanged
+    double lat            = 0.0; // degrees, north-positive
+    double lon            = 0.0; // degrees, east-positive
+    double headingDeg     = 0.0; // degrees, 0=N 90=E; -1.0 = unknown
+    double speedMps       = 0.0; // metres per second; 0 if unknown
+    double altitudeMSLFt  = 0.0; // feet MSL; 0 if unknown (alerts crash to 0)
+    bool   valid          = false; // false until first onLocationChanged
 };
 
 class OwnshipStore {
@@ -31,6 +32,18 @@ public:
     // Thread-safe writer. Idempotent: the latest call wins.
     void setOwnship(double lat, double lon, double headingDeg,
                     double speedMps, bool valid) noexcept;
+
+    // Thread-safe altitude-only writer. Called by the JNI
+    // Java_com_openflightp_MainActivity_nativeSetOwnshipAltitude
+    // entry point so the Java LocationProvider can feed the
+    // ownship altitude (read from Location.getAltitude() and
+    // converted m → ft) without disturbing the existing
+    // 5-arg setOwnship() signature. The alerts pipeline reads
+    // altitudeMSLFt directly out of the snapshot; without
+    // this writer the altitude stays at 0.0 and every in-cone
+    // obstacle fires a RED (the spec-violating bug this
+    // setter was added to fix).
+    void setOwnshipAltitude(double altitudeMSLFt) noexcept;
 
     // Thread-safe reader. Returns a stack-local copy.
     OwnshipState snapshot() const noexcept;

@@ -51,18 +51,26 @@ public final class LocationProvider
      */
     public interface OnOwnshipListener {
         /**
-         * @param lat        latitude in degrees, north-positive
-         * @param lon        longitude in degrees, east-positive
-         * @param headingDeg heading in degrees, 0=N 90=E; -1.0 if unknown
-         * @param speedMps   ground speed in metres per second
-         * @param valid      true once at least one location fix has arrived
+         * @param lat            latitude in degrees, north-positive
+         * @param lon            longitude in degrees, east-positive
+         * @param headingDeg     heading in degrees, 0=N 90=E; -1.0 if unknown
+         * @param speedMps       ground speed in metres per second
+         * @param altitudeMSLFt  ownship altitude above mean sea level,
+         *                       in feet. 0 if the Location did not
+         *                       carry an altitude fix (network
+         *                       providers often omit it).
+         * @param valid          true once at least one location fix has arrived
          */
         void onOwnship(double lat, double lon, double headingDeg,
-                       double speedMps, boolean valid);
+                       double speedMps, double altitudeMSLFt,
+                       boolean valid);
     }
 
     /** Below this GPS speed, the GPS course is unreliable — use compass. */
     private static final float MIN_SPEED_FOR_GPS_COURSE_MPS = 2.0f;
+
+    /** Metres → feet. 1 m = 3.28084 ft (exact, NIST). */
+    private static final double METERS_TO_FEET = 3.28084;
 
     private static final long GPS_MIN_TIME_MS = 1000L;
     private static final float GPS_MIN_DISTANCE_M = 5.0f;
@@ -146,8 +154,18 @@ public final class LocationProvider
     public void onLocationChanged(@NonNull Location loc) {
         float heading = computeHeading(loc);
         double headingDeg = Float.isNaN(heading) ? -1.0 : (double) heading;
+        // Android reports altitude in metres; the alerts pipeline
+        // expects feet. hasAltitude() guards against the (rare) case
+        // where the Location omits an altitude fix — we then fall
+        // back to 0.0 which the AlertEvaluator treats as "on the
+        // ground", so every in-cone obstacle still fires a RED. That
+        // is a conservative failure mode (better false alarm than
+        // missed one).
+        final double altitudeMSLFt = loc.hasAltitude()
+                ? loc.getAltitude() * METERS_TO_FEET
+                : 0.0;
         listener.onOwnship(loc.getLatitude(), loc.getLongitude(),
-                           headingDeg, loc.getSpeed(), true);
+                           headingDeg, loc.getSpeed(), altitudeMSLFt, true);
     }
 
     @Override
