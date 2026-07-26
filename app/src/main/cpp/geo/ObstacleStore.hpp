@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -46,8 +47,24 @@ public:
     // on empty dataset (the renderer treats empty as "skip overlay").
     bool loadFromText(const std::string& csv) noexcept;
 
+    // Quadtree-index a pre-parsed record set. Used by the JNI worker
+    // thread that parses the 10.6 MB asset CSV off the GL thread so
+    // the first tick's loadFromText does not block the frame budget
+    // (and is not preempted mid-parse by a surface-lifecycle event).
+    // Returns false on an empty input vector.
+    bool loadFromRecords(
+        const std::vector<aviation::parser::Obstacle>& records) noexcept;
+
     // Drop everything (called from onPause).
     void close() noexcept;
+
+    // Per-type filter. bit i corresponds to the i-th entry in
+    // ObstacleType (see parser/ObstacleTypes.hpp). Default is "all
+    // on" (0xFFFFFFFF). Atomic so the JNI setter can race with the
+    // GL thread's visibleIds() call. A bit value of 1 means the
+    // type is visible.
+    void setTypeFilter(std::uint32_t mask) noexcept;
+    std::uint32_t typeFilter() const noexcept;
 
     // Quadtree query: ids of obstacles whose AABB intersects `range`.
     // Output is bounded to kMaxVisibleObstacles=512 per query.
@@ -61,7 +78,23 @@ public:
 
 private:
     std::vector<aviation::parser::Obstacle> records_{};
+    std::atomic<std::uint32_t> typeFilter_{0xFFFFFFFFu};
     aviation::geometry::Quadtree            index_{};
+};
+
+/**
+ * Minimal snapshot of one obstacle record — the trimmed
+ * fields the Java side needs for the alert evaluator.
+ * Mirrors {@code aviation::parser::Obstacle} but only the
+ * fields the alert path actually reads, kept by value to
+ * avoid handing out pointers into the store's records_ vec
+ * (which could reallocate on load).
+ */
+struct ObstacleInfo {
+    std::uint32_t id          = 0u;
+    double        latDD       = 0.0;
+    double        lonDD       = 0.0;
+    double        heightMSLFt = 0.0;   // obstacle top, MSL, feet
 };
 
 } // namespace aviation::geo

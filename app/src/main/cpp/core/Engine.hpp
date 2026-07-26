@@ -31,13 +31,6 @@
 // `airspaceRenderer_.drawFrame()`, and `obstacleRenderer_.drawFrame()`
 // in that order so each layer lands above the one below it.
 //
-// Step 11 overlays NASADEM HGT terrain (hillshaded 6-stop colormap)
-// on top of the tile map. The `openTerrainDatabaseFromText` /
-// `closeTerrainDatabase` / `terrainState` surface mirrors the
-// Step 10 obstacles API; `tick(dtMs)` now drives the terrain
-// renderer between `drawTiles()` and `airspaceRenderer_.drawFrame()`
-// so terrain color shows through the translucent airspace fills.
-//
 // Step 12 adds ownship tracking. The Java LocationProvider feeds
 // GPS + compass into `setOwnship`, which writes to a thread-safe
 // OwnshipStore; `tick(dtMs)` reads the snapshot, applies follow-mode
@@ -50,17 +43,26 @@
 // older generation are dropped at upload time so panning never shows
 // stale tiles from a previous direction. The worker thread is owned
 // by GlState and started in `initGl`.
+//
+// Phase 2 adds aerodrome/helistop overlay (squares + circles rendered
+// at constant pixel size) and the tap-to-inspect hit-test path
+// (nativeOnMapTap). Mirror of the Step 10 obstacles pattern: parser
+// -> store with Quadtree -> renderer with per-frame VBO.
 
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "core/OwnshipTracker.hpp"
+#include "geo/FlightPlan.hpp"
+#include "geo/ObstacleStore.hpp"
 #include "geo/OwnshipStore.hpp"
+#include "parser/AerodromeTypes.hpp"
 #include "parser/ObstacleTypes.hpp"
 
 struct ANativeWindow;
@@ -73,15 +75,19 @@ class NetworkFetcher;
 
 namespace aviation::geo {
 class AirspaceStore;
+class OwnshipIconAtlas;
 } // namespace aviation::geo
 
 namespace aviation::core {
 
+using aviation::geo::ObstacleInfo;
+
 // Semantic version of the C++ navigation engine. Bumped per milestone;
 // embedded in the JNI handshake string so Android-side code can log it
 // for verification of compilation integrity. M5 → "0.5.0-M5". Step 12
-// adds ownship tracking → "0.6.0-M6".
-inline constexpr const char* kEngineVersion = "0.6.0-M6";
+// adds ownship tracking → "0.6.0-M6". Phase 2 adds aerodromes + tap
+// to inspect → "0.6.0-M7".
+inline constexpr const char* kEngineVersion = "0.6.0-M7";
 
 // Hard upper bound on subsystem count enforced at startup. Keeps the
 // engine array pre-allocated and deterministic per requirements_spec.md
@@ -136,12 +142,21 @@ struct ObstaclesState {
     std::uint32_t total   = 0;
 };
 
-// Step 11 — terrain overlay telemetry. `loadedTiles` is the count
-// of HGT tiles currently in the ElevationProvider cache; the
-// terrain mesh draws whatever subset intersects the camera bbox.
-// Exposed to the JNI layer for the status overlay.
-struct TerrainState {
-    std::uint32_t loadedTiles = 0;
+// Phase 2 — aerodrome/helistop overlay telemetry. Same shape as
+// ObstaclesState. The visible count is published by tick() so the JNI
+// status overlay can read it without locking; the total is the size
+// of the in-memory store.
+struct AerodromesState {
+    std::uint32_t visible = 0;
+    std::uint32_t total   = 0;
+};
+
+// Phase E — Navaid (VOR / DME / NDB) overlay telemetry. Same shape
+// as AerodromesState: visible count is published by tick() each
+// frame so the JNI status overlay can read it without locking.
+struct NavaidsState {
+    std::uint32_t visible = 0;
+    std::uint32_t total   = 0;
 };
 
 // A single input gesture (touch scroll or pinch scale) — Step 8 /
@@ -230,6 +245,37 @@ public:
     /// parse on the GL thread.
     std::vector<aviation::parser::Obstacle> pendingObstacleRecords_;
 
+    /// Cached ZA-aerodromes CSV text from nativeOpenAerodromesDatabase.
+    /// Mirrors pendingObstacleText_ — cached when the load call lands
+    /// before initGl, drained on the next tick().
+    std::string pendingAerodromeText_;
+
+    /// Cached ZA-navaids CSV text from nativeOpenNavaidsDatabase.
+    /// Same contract as pendingAerodromeText_: the JNI worker thread
+    /// may read the asset and call openNavaidsDatabaseFromText before
+    /// initGl completes, so we cache the bytes here and let tick()
+    /// drain on the next frame.
+    std::string pendingNavaidText_;
+
+    /// Cached SDF-atlas bytes from nativeOpenSdfAtlas. Mirrors
+    /// pendingAerodromeText_ — the JNI worker thread reads the
+    /// 262144-byte asset via AAssetManager and hands the raw bytes
+    /// here; the GL thread drains them on the next tick() into
+    /// glState_->sdfAtlas_.setData(), and the GL thread's
+    /// AerodromeRenderer::drawLabels() calls ensureGlUploaded() lazily
+    /// on its first frame.
+    std::string pendingSdfAtlas_;
+
+    /// Cached ownship-icon PNG bytes from nativeSetOwnshipIcon. The
+    /// JNI worker thread reads the asset via AAssetManager (STREAMING
+    /// + chunked loop per the android-aasset-unaligned-hang memory)
+    /// and hands the raw PNG bytes here; the GL thread's tick()
+    /// drains them on the next frame, decodes via PngDecoder, and
+    /// hands the RGBA8 to glState_->ownshipIconAtlas_.setData(). The
+    /// OwnshipRenderer::drawFrame() calls ensureGlUploaded() lazily
+    /// on its first frame.
+    std::string pendingOwnshipIcon_;
+
     // Replace the camera state (lat / lon / zoom). Thread-safe via
     // `cameraMutex_` (acquired briefly). Out-of-range zoom is clamped
     // to [kMinZoom, kMaxZoom]; latitude is clamped to (-85, 85).
@@ -250,6 +296,31 @@ public:
     // to (minLat, minLon, maxLat, maxLon) for nativeDownloadRegion.
     void screenToLatLon(double sx, double sy,
                         double& outLat, double& outLon) const noexcept;
+
+    // Forward projection: lat/lon -> viewport pixel. Mirrors
+    // screenToLatLon above so the Java side can position the green
+    // download-highlight bbox on the map. Honours the current
+    // camera state (lat, lon, zoom, heading) and viewport size
+    // under the same cameraMutex_ the screenToLatLon path uses.
+    void latLonToScreen(double lat, double lon,
+                        double& outSx, double& outSy) const noexcept;
+
+    /**
+     * Quadtree query: fill `out` with every obstacle whose
+     * AABB intersects [minLat, maxLat] × [minLon, maxLon].
+     * Out is bounded to the engine's kMaxVisibleObstacles.
+     * Returns the count actually written, or 0 if the store
+     * is empty / engine not ready (no field-by-field partial;
+     * the caller sees count==0 and treats it as "no hazards").
+     *
+     * Honours the per-type filter the user has set via
+     * the Filter panel — same gating as
+     * {@code ObstacleStore::visibleIds}.
+     */
+    std::size_t obstaclesInBbox(
+        double minLat, double maxLat,
+        double minLon, double maxLon,
+        std::vector<ObstacleInfo>& out) const noexcept;
 
     // Open a local MBTiles file as the bundled tile source. Wires the
     // engine's private `tileProvider_` against the local store only
@@ -334,37 +405,6 @@ public:
     ObstaclesState obstaclesState() const noexcept;
 
     // -------------------------------------------------------------------
-    // Step 11 — terrain overlay surface
-    // -------------------------------------------------------------------
-
-    // Open an in-memory NASADEM HGT bundle as the terrain source.
-    // Wires the engine's private `elevation_` and attaches it to the
-    // TerrainRenderer; the next `tick(dtMs)` will draw the mesh
-    // between the tile map and the airspaces. Returns false if any
-    // tile fails to parse.
-    //
-    // Mirrors `openAirspacesDatabaseFromText`: the bundled-APK path
-    // uses AAssetManager to extract each tile's bytes on the Java
-    // side and hand them to the engine here (bypassing std::ifstream,
-    // which cannot open Android assets).
-    //
-    // `text` is the raw HGT bytes (kHgtFileBytes long). `filename` is
-    // the basename used by HgtParser to recover the tile origin
-    // (southLat, westLon) — pass just the basename (e.g. "S26E028.hgt").
-    bool openTerrainDatabaseFromText(const std::string& text,
-                                     const std::string& filename) noexcept;
-
-    // Close the bundled terrain source. Safe to call when the database
-    // was never opened.
-    void closeTerrainDatabase() noexcept;
-
-    // Snapshot of the terrain overlay telemetry (total tile count
-    // loaded). The visible count is implicit — the renderer picks
-    // visible tiles via ElevationProvider::visibleTileKeys. Safe to
-    // call any time.
-    TerrainState terrainState() const noexcept;
-
-    // -------------------------------------------------------------------
     // Step 12 — ownship tracking surface
     // -------------------------------------------------------------------
 
@@ -386,6 +426,53 @@ public:
     // so the aircraft's heading vector points up on screen.
     void setOrientationMode(OrientationMode mode) noexcept;
 
+    // -------------------------------------------------------------------
+    // Filter surface — layer / per-class visibility
+    // -------------------------------------------------------------------
+    //
+    // The Filter side-drawer in the Android UI lets the user toggle
+    // each render layer on/off, and (for layers that have meaningful
+    // subclasses) toggle each subclass on/off. The engine exposes
+    // LayerId + a 32-bit master mask for the whole layers, and a
+    // pair of per-type masks (obstacles / navaids) that the stores
+    // consult inside their visibleIds() queries.
+    //
+    // All accessors are thread-safe (atomic-backed). Safe to call
+    // before initGl; the next tick picks the change up.
+    //
+    // Default state: all layers on, all subclass bits on. The
+    // Java-side Filter panel pushes the explicit "on" state for
+    // every bit so the engine state is never in an undefined
+    // partially-masked mode after the panel is shown.
+
+    enum class LayerId : std::uint32_t {
+        Airspace    = 0,
+        Obstacles   = 1,
+        Aerodromes  = 2,
+        Helistops   = 3,
+        Navaids     = 4,
+        Ownship     = 5,
+        Count       = 6
+    };
+
+    /** Set a single layer on/off. */
+    void setLayerEnabled(LayerId layer, bool enabled) noexcept;
+    /** Read a single layer's current state. */
+    bool layerEnabled(LayerId layer) const noexcept;
+    /** Replace the whole master mask in one call (one atomic store). */
+    void setLayerMask(std::uint32_t mask) noexcept;
+    /** Current master mask, with the Airspace bit at position 0 etc. */
+    std::uint32_t layerMask() const noexcept;
+
+    /** Per-type obstacle mask. See ObstacleStore::setTypeFilter. */
+    void setObstacleTypeFilter(std::uint32_t mask) noexcept;
+
+    /** Per-type aerodrome mask. See AerodromeStore::setTypeFilter. */
+    void setAerodromeTypeFilter(std::uint32_t mask) noexcept;
+
+    /** Per-type navaid mask. See NavaidStore::setTypeFilter. */
+    void setNavaidTypeFilter(std::uint32_t mask) noexcept;
+
     // Snapshot of the current ownship state. Safe to call any time.
     geo::OwnshipState ownshipState() const noexcept;
 
@@ -394,6 +481,137 @@ public:
 
     // Current orientation mode. Safe to call any time.
     OrientationMode orientationMode() const noexcept;
+
+    // -------------------------------------------------------------------
+    // Phase 2 — aerodromes + tap-to-inspect surface
+    // -------------------------------------------------------------------
+
+    // Open an in-memory OPMX-derived CSV payload as the aerodrome
+    // source. Mirrors openObstaclesDatabaseFromText: caches the text
+    // for the next tick() if glState_ is not up yet, otherwise wires
+    // the engine's private `aerodromeStore_` against the renderer.
+    bool openAerodromesDatabaseFromText(const std::string& text) noexcept;
+
+    // Open a pre-parsed aerodrome record set. Worker-thread path that
+    // mirrors openObstaclesDatabaseFromRecords — lets the JNI async
+    // loader do the parse off the GL thread.
+    bool openAerodromesDatabaseFromRecords(
+        const std::vector<aviation::parser::Aerodrome>& records) noexcept;
+
+    // Close the bundled aerodrome source. Safe to call when the
+    // database was never opened.
+    void closeAerodromesDatabase() noexcept;
+
+    // Snapshot of the aerodrome overlay telemetry.
+    AerodromesState aerodromesState() const noexcept;
+
+    // Tap-to-inspect hit test. The JNI layer forwards a screen-pixel
+    // tap (sx, sy) to this method. We inverse-project to lat/lon,
+    // build a 40-px-radius bbox at the current camera, walk the
+    // Quadtree for candidate ids, then re-project each to screen and
+    // pick the one with the smallest pixel distance. Returns true on
+    // hit; out is populated with the facility record. Safe to call
+    // from the JNI UI thread (takes the camera mutex briefly; does
+    // NOT touch glState_ on the render path).
+    struct NearestAerodromeResult {
+        bool        hit    = false;
+        double      latDD  = 0.0;
+        double      lonDD  = 0.0;
+        int         elevFt = 0;
+        char        icao[8]  = {};
+        char        name[48] = {};
+        char        type[4]  = {};
+    };
+    bool nearestAerodrome(double sx, double sy,
+                          NearestAerodromeResult& out) const noexcept;
+
+    // -------------------------------------------------------------------
+    // Phase E — navaids (VOR / DME / NDB) overlay surface
+    // -------------------------------------------------------------------
+
+    // Open an in-memory OFMX-derived CSV payload as the navaid source.
+    // Mirrors openAerodromesDatabaseFromText: caches the text for the
+    // next tick() if glState_ is not up yet, otherwise wires the
+    // engine's private `navaidStore_` against the renderer.
+    bool openNavaidsDatabaseFromText(const std::string& text) noexcept;
+
+    // Close the bundled navaid source. Safe to call when the database
+    // was never opened.
+    void closeNavaidsDatabase() noexcept;
+
+    // Snapshot of the navaid overlay telemetry.
+    NavaidsState navaidsState() const noexcept;
+
+    // Tap-to-inspect hit test for the navaid layer. Mirrors
+    // nearestAerodrome: inverse-project (sx, sy) to lat/lon, build
+    // a 40-px-radius bbox, walk the Quadtree for candidate ids, then
+    // re-project each to screen and pick the smallest pixel distance.
+    // Returns true on hit; out is populated with the navaid record.
+    struct NearestNavaidResult {
+        bool   hit   = false;
+        double latDD = 0.0;
+        double lonDD = 0.0;
+        int    frequency = 0;  // kHz
+        char   ident[8]  = {};
+        char   name [48] = {};
+        char   type [8]  = {};
+    };
+    bool nearestNavaid(double sx, double sy,
+                       NearestNavaidResult& out) const noexcept;
+
+    // -------------------------------------------------------------------
+    // Phase 2 follow-up — SDF font for aerodrome labels
+    // -------------------------------------------------------------------
+
+    // Open a pre-baked SDF atlas (256x256 RGBA8 = 262144 bytes) as the
+    // aerodrome label font source. Mirrors openAerodromesDatabaseFromText:
+    // caches the bytes in pendingSdfAtlas_ if glState_ is not up yet,
+    // otherwise hands them directly to glState_->sdfAtlas_.setData().
+    // The AerodromeRenderer calls ensureGlUploaded() lazily on its first
+    // frame so no GL call is made from the JNI worker thread.
+    bool openSdfAtlasFromBytes(const std::string& bytes) noexcept;
+
+    // Close the SDF atlas source. Safe to call when it was never opened.
+    void closeSdfAtlas() noexcept;
+
+    // -------------------------------------------------------------------
+    // Step 12 (resumed) — ownship icon
+    // -------------------------------------------------------------------
+
+    // Open the ownship icon PNG (raw bytes from AAssetManager) and
+    // hand them to the GL thread for decode + texture upload. Mirrors
+    // openSdfAtlasFromBytes: caches the bytes in pendingOwnshipIcon_
+    // if glState_ is not up yet, otherwise decodes + uploads
+    // immediately. Returns false only on size/dimension validation
+    // failure (the actual glTexImage2D is lazy).
+    bool openOwnshipIconFromBytes(const std::string& bytes) noexcept;
+
+    // Release the ownship icon texture. Safe to call when it was
+    // never opened.
+    void closeOwnshipIcon() noexcept;
+
+    // -------------------------------------------------------------------
+    // Flight plan surface — user-saved Start / Waypoint / End plans
+    // -------------------------------------------------------------------
+    //
+    // The Java side owns the on-disk JSON (in app-private storage) and
+    // pushes the full plan list + active id down to the engine on
+    // every change. The engine only needs to know which plan is
+    // active so it can draw the line + markers; the inactive plans
+    // are kept in memory for fast activation but never drawn.
+    //
+    // setFlightPlans replaces the in-memory list. The active id is
+    // preserved if it still points at a valid plan; otherwise it is
+    // reset to 0.
+    void setFlightPlans(
+        const std::vector<aviation::geo::FlightPlan>& plans) noexcept;
+
+    // Set the active plan by id. 0 = no active plan (the renderer
+    // skips the draw). Idempotent.
+    void setActiveFlightPlan(std::uint32_t id) noexcept;
+
+    // Snapshot the active plan id. Safe from any thread.
+    std::uint32_t activeFlightPlan() const noexcept;
 
 private:
     std::uint8_t  subsystemSlots_[kMaxSubsystems] = {};
@@ -407,6 +625,18 @@ private:
     // store / renderer.
     struct GlState;
     GlState*      glState_ = nullptr;
+
+    // Filter state. layerMask_ has one bit per LayerId (LSB = Airspace).
+    // Default is "all on" (0x3F for the 6 layers). obstacleTypeMask_ /
+    // navaidTypeMask_ mirror the per-type bit definitions in
+    // ObstacleStore / NavaidStore — also default "all on". Reads from
+    // the GL thread inside tick(), writes from any thread via the
+    // setLayerEnabled / setObstacleTypeFilter / setNavaidTypeFilter
+    // accessors; atomicity is the only correctness requirement.
+    std::atomic<std::uint32_t> layerMask_{0x3Fu};
+    std::atomic<std::uint32_t> obstacleTypeMask_{0xFFFFFFFFu};
+    std::atomic<std::uint32_t> aerodromeTypeMask_{0xFFFFFFFFu};
+    std::atomic<std::uint32_t> navaidTypeMask_{0xFFFFFFFFu};
 
     // Saved ANativeWindow from the first initGl call (w=0,h=0). Used
     // by the subsequent initGl call from nativeResizeGl to create the

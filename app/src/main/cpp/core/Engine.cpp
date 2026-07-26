@@ -1,18 +1,18 @@
 // Engine.cpp — Aviation Navigation Engine core façade implementation
-//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 11, Step 12)
+//              (M5 / Step 7, Step 8, Step 9, Step 10, Step 12)
 //
 // Satisfies: project_plan_scope.md §3 (Core Architecture Topology)
 //            requirements_spec.md §3.1 (Pre-allocation Strategy)
 //            requirements_spec.md §3.2 (Requirements Traceability)
 //
 // The Step 8 visible-tile-map surface (camera, input queue, bundled
-// MBTiles, drawTiles), the Step 9 airspaces overlay surface, the
-// Step 10 obstacles overlay surface, and the Step 11 terrain overlay
-// surface are all gated by AVIATION_HOST_BUILD so the host test
-// harness doesn't pull in storage/ geo/ terrain dependencies. The
-// host path satisfies Step 7's deterministic-tick contract
-// identically; the new Step 8 / Step 9 / Step 10 / Step 11 methods
-// become no-ops on host (returning false / default).
+// MBTiles, drawTiles), the Step 9 airspaces overlay surface, and the
+// Step 10 obstacles overlay surface are all gated by
+// AVIATION_HOST_BUILD so the host test harness doesn't pull in
+// storage/ geo dependencies. The host path satisfies Step 7's
+// deterministic-tick contract identically; the new Step 8 /
+// Step 9 / Step 10 methods become no-ops on host (returning false
+// / default).
 
 #include "core/Engine.hpp"
 
@@ -31,6 +31,10 @@
 #include <cstdint>
 #include <new>
 #include <string>
+#include <vector>
+
+#include <cmath>
+#include <cstring>
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <algorithm>
@@ -40,21 +44,26 @@
 #include <utility>
 #include <vector>
 
+#include "geo/AerodromeRenderer.hpp"
+#include "geo/AerodromeStore.hpp"
 #include "geo/AirspaceRenderer.hpp"
 #include "geo/AirspaceStore.hpp"
 #include "geo/Camera.hpp"
+#include "geo/FlightPlanRenderer.hpp"
+#include "geo/FlightPlanStore.hpp"
+#include "geo/NavaidRenderer.hpp"
+#include "geo/NavaidStore.hpp"
 #include "geo/ObstacleRenderer.hpp"
 #include "geo/ObstacleStore.hpp"
 #include "geo/OwnshipRenderer.hpp"
 #include "geo/OwnshipStore.hpp"
+#include "geo/OwnshipIconAtlas.hpp"
 #include "geo/PngDecoder.hpp"
+#include "geo/SdfAtlas5x7.hpp"
 #include "geo/TileCache.hpp"
 #include "geo/TileFetchQueue.hpp"
 #include "geo/TileFetchWorker.hpp"
 #include "geo/TileRenderer.hpp"
-
-#include "terrain/ElevationProvider.hpp"
-#include "terrain/TerrainRenderer.hpp"
 
 #include "storage/OfflineStore.hpp"
 #include "storage/SessionCache.hpp"
@@ -68,6 +77,7 @@ extern aviation::storage::OfflineStore    g_offlineStore;
 extern aviation::storage::SessionCache    g_sessionCache;
 extern aviation::storage::NetworkFetcher  g_networkFetcher;
 
+#include "geometry/Quadtree.hpp"
 #include "geometry/WebMercator.hpp"
 #endif // !AVIATION_HOST_BUILD
 
@@ -122,14 +132,57 @@ struct Engine::GlState {
     aviation::geo::ObstacleRenderer      obstacleRenderer_{};
     std::atomic<std::uint32_t>           visibleObstacles_{0};
 
-    // Step 11 — terrain overlay state. The provider holds up to
-    // kMaxHgtTiles NASADEM tiles; the renderer queries visible tiles
-    // via `prov->visibleTileKeys(camBbox)` and builds the mesh in
-    // place. `loadedTerrainTiles_` is updated by tick() so the JNI
-    // status overlay can read it without locking.
-    aviation::terrain::ElevationProvider* elevation_ = nullptr;
-    aviation::terrain::TerrainRenderer    terrainRenderer_{};
-    std::atomic<std::uint32_t>           loadedTerrainTiles_{0};
+// Phase 2 — aerodromes overlay state. Same shape as the obstacles
+    // block: store parses + Quadtree-indexes the OPMX-derived CSV,
+    // renderer queries the visible-bbox set per frame and emits one
+    // shape (square for AD, circle for HP) per visible facility.
+    // `visibleAerodromes_` is updated by tick() so the JNI status
+    // overlay can read it without locking.
+    aviation::geo::AerodromeStore         aerodromeStore_{};
+    aviation::geo::AerodromeRenderer      aerodromeRenderer_{};
+    std::atomic<std::uint32_t>           visibleAerodromes_{0};
+
+    // Phase E — navaids (VOR / DME / NDB) overlay state. Same
+    // shape as the aerodromes block: store parses + Quadtree-
+    // indexes the OFMX-derived CSV, renderer queries the visible-
+    // bbox set per frame and emits one compass-rose + Ident label
+    // per visible navaid. `visibleNavaids_` is updated by tick() so
+    // the JNI status overlay can read it without locking. The
+    // navaid label path also reuses the SDF atlas above — the
+    // renderer gets its atlas pointer attached in tick() right
+    // after the aerodrome label path.
+    aviation::geo::NavaidStore            navaidStore_{};
+    aviation::geo::NavaidRenderer         navaidRenderer_{};
+    std::atomic<std::uint32_t>           visibleNavaids_{0};
+
+    // Flight plan overlay state. The store holds the full in-memory
+    // list of plans (small — tens at most); the renderer draws the
+    // active one (line + squares). Wired together in initGl.
+    aviation::geo::FlightPlanStore       flightPlanStore_{};
+    aviation::geo::FlightPlanRenderer    flightPlanRenderer_{};
+    std::atomic<std::uint32_t>           visibleFlightPlanPoints_{0};
+
+    // Phase 2 follow-up — pre-baked SDF atlas (256x256 RGBA8) for
+    // aerodrome labels. Bytes arrive via Engine::openSdfAtlasFromBytes
+    // (called from the JNI worker thread) and are handed to
+    // sdfAtlas_.setData() on the GL thread inside tick(). The renderer
+    // calls ensureGlUploaded() lazily on its first drawFrame, so no
+    // GL calls happen on the worker thread. The atlas is stored
+    // by-value so it survives shutdownGl/re-initGl cycles and so the
+    // renderer's pointer stays valid across those cycles.
+    aviation::geo::SdfAtlas5x7           sdfAtlas_;
+
+    // Step 12 (resumed) — ownship icon (textured quad). Bytes arrive
+    // via Engine::openOwnshipIconFromBytes (called from the JNI
+    // worker thread) as a raw PNG byte stream. The GL thread's
+    // tick() decodes them via PngDecoder and hands the resulting
+    // RGBA8 to ownshipIconAtlas_.setData(). The OwnshipRenderer
+    // calls ensureGlUploaded() lazily on its first drawFrame, so
+    // no GL calls happen on the worker thread. The atlas is
+    // stored by-value (like sdfAtlas_) so it survives
+    // shutdownGl/re-initGl cycles and so the renderer's pointer
+    // stays valid across those cycles.
+    aviation::geo::OwnshipIconAtlas      ownshipIconAtlas_{};
 
     // Step 12 — ownship tracking state. ownshipStore_ is the
     // thread-safe container written by the JNI layer (UI / Location
@@ -231,14 +284,6 @@ Engine::~Engine() noexcept {
             delete glState_->tileCache_;
             glState_->tileCache_ = nullptr;
         }
-        // Step 11 — release the ElevationProvider cache. The provider
-        // is heap-allocated lazily by `openTerrainDatabaseFromText`
-        // (first-open wins) and owned by the engine.
-        if (glState_->elevation_ != nullptr) {
-            glState_->elevation_->clear();
-            delete glState_->elevation_;
-            glState_->elevation_ = nullptr;
-        }
         // Step 12 — release ownship state. The OwnshipStore is
         // heap-allocated lazily in initGl() and the OwnshipRenderer
         // is heap-allocated lazily once the GL context is up. The
@@ -339,6 +384,7 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
         glState_->ownshipRenderer_ = new (std::nothrow) aviation::geo::OwnshipRenderer();
         if (glState_->ownshipRenderer_ != nullptr) {
             glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
+            glState_->ownshipRenderer_->attachIconAtlas(&glState_->ownshipIconAtlas_);
             glState_->ownshipRenderer_->ensureGlBuffers();
         }
     } else {
@@ -348,6 +394,7 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
         // re-attach and re-upload here so the renderer is usable
         // against the new EGL context.
         glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
+        glState_->ownshipRenderer_->attachIconAtlas(&glState_->ownshipIconAtlas_);
         glState_->ownshipRenderer_->ensureGlBuffers();
     }
 
@@ -453,6 +500,10 @@ void Engine::shutdownGl() noexcept {
     if (glState_->ownshipRenderer_ != nullptr) {
         glState_->ownshipRenderer_->detach();
     }
+    // Step 12 (resumed) — release the ownship icon texture (also
+    // GL-owned) before the EGL context goes away. The atlas is
+    // by-value so the bytes survive across shutdownGl/re-initGl.
+    glState_->ownshipIconAtlas_.release();
 #endif
     glState_->context.shutdown();
 }
@@ -482,6 +533,83 @@ bool Engine::tick(double dtMs) noexcept {
         glState_->visibleObstacles_.store(0);
         pendingObstacleRecords_.clear();
         pendingObstacleRecords_.shrink_to_fit();
+    }
+    // Phase 2 — drain cached aerodrome CSV the same way.
+    if (!pendingAerodromeText_.empty() && glState_ != nullptr) {
+        glState_->aerodromeStore_.loadFromText(pendingAerodromeText_);
+        glState_->aerodromeRenderer_.attach(&glState_->aerodromeStore_);
+        glState_->visibleAerodromes_.store(0);
+        pendingAerodromeText_.clear();
+    }
+    // Phase E — drain cached navaid CSV. Same contract as the
+    // aerodrome path: cache the text on the worker thread, drain on
+    // the next tick() once glState_ is up. The renderer's SDF-atlas
+    // pointer is attached lazily below (right after the aerodrome
+    // attach) so the navaid label path can use the same atlas.
+    if (!pendingNavaidText_.empty() && glState_ != nullptr) {
+        glState_->navaidStore_.loadFromText(pendingNavaidText_);
+        glState_->navaidRenderer_.attach(&glState_->navaidStore_);
+        glState_->visibleNavaids_.store(0);
+        pendingNavaidText_.clear();
+    }
+    // Flight plan — the store + renderer are value members of
+    // GlState, so the renderer just needs a one-time attach when
+    // glState_ comes up. Done here so all overlay wiring is in one
+    // place; tick() drives the actual draw.
+    if (glState_ != nullptr) {
+        glState_->flightPlanRenderer_.attach(&glState_->flightPlanStore_);
+    }
+    // Phase 2 follow-up — first-time wire of the renderer's SDF-atlas
+    // pointer. The renderer holds a non-owning pointer to the
+    // engine's glState_->sdfAtlas_, which lives across the entire
+    // engine lifetime (it's a value member of GlState). We attach
+    // it lazily the first time we have a glState_ to avoid a
+    // startup-order coupling between the renderer ctor and the
+    // atlas ctor. The atlas bytes are drained below; this call
+    // only stores the pointer.
+    if (glState_ != nullptr) {
+        glState_->aerodromeRenderer_.attachSdfAtlas(&glState_->sdfAtlas_);
+        glState_->navaidRenderer_.attachSdfAtlas(&glState_->sdfAtlas_);
+        glState_->obstacleRenderer_.attachSdfAtlas(&glState_->sdfAtlas_);
+    }
+    // Phase 2 follow-up — drain cached SDF atlas bytes. The actual
+    // glTexImage2D upload happens later on the GL thread inside
+    // AerodromeRenderer::drawLabels() via sdfAtlas_.ensureGlUploaded()
+    // (lazy init: first frame, never on the JNI worker thread).
+    if (!pendingSdfAtlas_.empty() && glState_ != nullptr) {
+        glState_->sdfAtlas_.setData(
+            reinterpret_cast<const std::uint8_t*>(pendingSdfAtlas_.data()),
+            pendingSdfAtlas_.size());
+        pendingSdfAtlas_.clear();
+        pendingSdfAtlas_.shrink_to_fit();
+    }
+
+    // Step 12 (resumed) — drain the ownship icon bytes. Decode the
+    // PNG on the GL thread (the asset is small, ~10 KB, and decoded
+    // exactly once per session). The result is handed to
+    // ownshipIconAtlas_.setData(), which is a memcpy (no GL). The
+    // actual glTexImage2D happens later, lazily, in
+    // OwnshipRenderer::drawFrame() -> ownshipIconAtlas_.ensureGlUploaded().
+    if (!pendingOwnshipIcon_.empty() && glState_ != nullptr) {
+        std::vector<std::uint8_t> rgba;
+        std::uint32_t w = 0;
+        std::uint32_t h = 0;
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                            "ownship icon drain: %zu bytes pending",
+                            pendingOwnshipIcon_.size());
+        if (glState_->decoder_.decode(
+                reinterpret_cast<const std::uint8_t*>(pendingOwnshipIcon_.data()),
+                pendingOwnshipIcon_.size(), rgba, w, h)) {
+            const bool ok = glState_->ownshipIconAtlas_.setData(rgba.data(), w, h);
+            __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                                "ownship icon drain: decoded %u x %u, setData %s",
+                                w, h, ok ? "OK" : "FAILED");
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, "AviationEngine",
+                                "ownship icon drain: PNG decode FAILED");
+        }
+        pendingOwnshipIcon_.clear();
+        pendingOwnshipIcon_.shrink_to_fit();
     }
 
     // Drain the input queue under the camera mutex (the queue shares
@@ -535,27 +663,12 @@ bool Engine::tick(double dtMs) noexcept {
     if (glState_->tileCache_ != nullptr) {
         glState_->tileRenderer_.drawFrame(snap);
     }
-    // Step 11 — terrain mesh draws between tiles and airspaces.
-    // Terrain is "below" airspace fills but "above" tiles. Translucent
-    // airspaces (alpha 64/255) let terrain color through. The
-    // TerrainRenderer queries ElevationProvider::visibleTileKeys and
-    // samples elevation per vertex from the pre-baked 128×128
-    // downsample via nearest-neighbour lookup
-    // (ElevationProvider::queryElevationFromDownsampled — Step 11
-    // review C2) so per-frame sampling cost is O(visible_verts)
-    // regardless of the source HGT grid density.
-    if (glState_->elevation_ != nullptr && !glState_->elevation_->empty()) {
-        glState_->terrainRenderer_.drawFrame(snap);
-        glState_->loadedTerrainTiles_.store(
-            static_cast<std::uint32_t>(glState_->elevation_->size()));
-    } else {
-        glState_->loadedTerrainTiles_.store(0);
-    }
     // The airspace overlay must always run last so the translucent fills
     // land on top of the tile map. The renderer queries the store via
     // its own visibleIds(cameraBbox) and exposes the count via
     // `lastVisibleCount()` so we don't re-run the Quadtree query here.
-    if (!glState_->airspaceStore_.empty()) {
+    if (!glState_->airspaceStore_.empty()
+        && layerEnabled(LayerId::Airspace)) {
         glState_->airspaceRenderer_.drawFrame(snap);
         glState_->visibleAirspaces_.store(
             glState_->airspaceRenderer_.lastVisibleCount());
@@ -567,6 +680,13 @@ bool Engine::tick(double dtMs) noexcept {
     // The renderer queries the store via its own visibleIds(cameraBbox)
     // and exposes the count via `lastVisibleCount()` so we don't
     // re-run the Quadtree query here.
+    //
+    // We do NOT gate this on layerEnabled(Obstacles) — the master
+    // switch is a "shortcut" that bulk-toggles all 9 per-type bits
+    // (see FilterSidePanel), but the per-type mask inside the store
+    // is the actual visibility gate. visibleIds() returns an empty
+    // list when no type bit matches, so a fully-masked-off store
+    // still produces zero draw work and zero visible count.
     if (!glState_->obstacleStore_.empty()) {
         glState_->obstacleRenderer_.drawFrame(snap);
         glState_->visibleObstacles_.store(
@@ -574,12 +694,63 @@ bool Engine::tick(double dtMs) noexcept {
     } else {
         glState_->visibleObstacles_.store(0);
     }
+    // Phase 2 — aerodrome markers. Aerodromes (AD) draw a blue
+    // tick-circle, helistops (HP) draw a green tick-circle with a
+    // white "H" — the renderer picks the colour from per-record
+    // type. Draws on top of the obstacles so named facilities are
+    // visible even when an obstacle dot happens to coincide with
+    // the same screen pixel.
+    //
+    // AD and HP share a single draw call. We gate the call on
+    // EITHER layer being on so the user can hide one without
+    // losing the other. The per-type mask (set via
+    // setAerodromeTypeFilter) lives in the store and filters
+    // individual records inside visibleIds — same pattern as
+    // Obstacles / Navaids.
+    if (!glState_->aerodromeStore_.empty()) {
+        if (layerEnabled(LayerId::Aerodromes)
+            || layerEnabled(LayerId::Helistops)) {
+            glState_->aerodromeRenderer_.drawFrame(snap);
+        }
+        glState_->visibleAerodromes_.store(
+            glState_->aerodromeRenderer_.lastVisibleCount());
+    } else {
+        glState_->visibleAerodromes_.store(0);
+    }
+    // Phase E — navaid compass roses + Ident labels. Draws on top of
+    // the aerodrome markers so VORs overlay airports that share a
+    // lat/lon (e.g. JSV at FAOR). The renderer internally sorts by
+    // type (VOR vs NDB) and runs two passes (rose then label).
+    //
+    // Same "master is a shortcut" rationale as Obstacles above —
+    // visibleIds() is gated by the per-type mask, so we just need
+    // to make sure the renderer runs and the per-type filter takes
+    // care of the rest.
+    if (!glState_->navaidStore_.empty()) {
+        glState_->navaidRenderer_.drawFrame(snap);
+        glState_->visibleNavaids_.store(
+            glState_->navaidRenderer_.lastVisibleCount());
+    } else {
+        glState_->visibleNavaids_.store(0);
+    }
+    // Flight plan overlay — drawn on top of the aerodromes /
+    // navaids so the pink line + squares are the topmost visual
+    // when the user is actively planning a route. The renderer
+    // self-skips if no plan is active or the plan has < 2 points.
+    if (!glState_->flightPlanStore_.empty()) {
+        glState_->flightPlanRenderer_.drawFrame(snap);
+        glState_->visibleFlightPlanPoints_.store(
+            glState_->flightPlanRenderer_.lastVisibleCount());
+    } else {
+        glState_->visibleFlightPlanPoints_.store(0);
+    }
     // Step 12 (resumed) — draw the ownship diamond on top of every
     // overlay. The renderer projects ownship to screen and skips the
     // draw when the ownship is off-screen or invalid. No edge arrow
     // (the camera auto-recenters in FOLLOW mode; the diamond simply
     // disappears in FREE mode until the user pans back).
-    if (glState_->ownshipRenderer_ != nullptr && glState_->ownshipStore_ != nullptr) {
+    if (glState_->ownshipRenderer_ != nullptr && glState_->ownshipStore_ != nullptr
+        && layerEnabled(LayerId::Ownship)) {
         const aviation::geo::OwnshipState own =
             glState_->ownshipStore_->snapshot();
         glState_->ownshipRenderer_->drawFrame(
@@ -733,6 +904,57 @@ void Engine::screenToLatLon(double sx, double sy,
     (void)sy;
     outLat = 0.0;
     outLon = 0.0;
+#endif
+}
+
+void Engine::latLonToScreen(double lat, double lon,
+                            double& outSx, double& outSy) const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) {
+        outSx = 0.0;
+        outSy = 0.0;
+        return;
+    }
+    std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+    glState_->cam_.worldToScreen(lat, lon, outSx, outSy);
+#else
+    (void)lat;
+    (void)lon;
+    outSx = 0.0;
+    outSy = 0.0;
+#endif
+}
+
+std::size_t Engine::obstaclesInBbox(
+    double minLat, double maxLat,
+    double minLon, double maxLon,
+    std::vector<ObstacleInfo>& out) const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    out.clear();
+    if (glState_ == nullptr) return 0;
+    // Per-type filter reads atomically inside ObstacleStore; no
+    // need to lock. The store is owned by GlState which outlives
+    // every JNI tick.
+    std::vector<std::uint32_t> ids;
+    glState_->obstacleStore_.visibleIds(
+        aviation::geometry::Bounds<double>{minLat, maxLat, minLon, maxLon},
+        ids);
+    out.reserve(ids.size());
+    for (std::uint32_t id : ids) {
+        const auto& rec = glState_->obstacleStore_.record(id);
+        ObstacleInfo info;
+        info.id    = id;
+        info.latDD = rec.latDD;
+        info.lonDD = rec.lonDD;
+        // SACAA file stores heightMSL in metres (elevM); convert.
+        info.heightMSLFt = rec.elevM * 3.28084;
+        out.push_back(info);
+    }
+    return out.size();
+#else
+    (void)minLat; (void)maxLat; (void)minLon; (void)maxLon;
+    (void)out;
+    return 0;
 #endif
 }
 
@@ -909,53 +1131,6 @@ ObstaclesState Engine::obstaclesState() const noexcept {
 }
 
 // -----------------------------------------------------------------------
-// Step 11 — terrain overlay surface
-// -----------------------------------------------------------------------
-
-bool Engine::openTerrainDatabaseFromText(const std::string& text,
-                                          const std::string& filename) noexcept {
-#if !defined(AVIATION_HOST_BUILD)
-    if (glState_ == nullptr) return false;
-    if (glState_->elevation_ == nullptr) {
-        glState_->elevation_ = new (std::nothrow)
-            aviation::terrain::ElevationProvider();
-        if (glState_->elevation_ == nullptr) return false;
-        glState_->terrainRenderer_.attach(glState_->elevation_);
-    }
-    if (!glState_->elevation_->loadFromMemory(text, filename)) return false;
-    glState_->loadedTerrainTiles_.store(
-        static_cast<std::uint32_t>(glState_->elevation_->size()));
-    return true;
-#else
-    (void)text;
-    (void)filename;
-    return false;
-#endif
-}
-
-void Engine::closeTerrainDatabase() noexcept {
-#if !defined(AVIATION_HOST_BUILD)
-    if (glState_ == nullptr) return;
-    if (glState_->elevation_ != nullptr) {
-        glState_->elevation_->clear();
-        glState_->loadedTerrainTiles_.store(0);
-    }
-#endif
-}
-
-TerrainState Engine::terrainState() const noexcept {
-    TerrainState out{};
-#if !defined(AVIATION_HOST_BUILD)
-    if (glState_ == nullptr || glState_->elevation_ == nullptr) {
-        return out;
-    }
-    out.loadedTiles =
-        static_cast<std::uint32_t>(glState_->elevation_->size());
-#endif
-    return out;
-}
-
-// -----------------------------------------------------------------------
 // Step 12 — ownship tracking surface
 // -----------------------------------------------------------------------
 
@@ -995,6 +1170,71 @@ void Engine::setOrientationMode(OrientationMode mode) noexcept {
 #endif
 }
 
+// ---------------------------------------------------------------------
+// Filter surface — layer / per-class visibility
+// ---------------------------------------------------------------------
+//
+// The orchestrator in tick() reads layerMask_ via layerEnabled() and
+// short-circuits each draw call. Per-type masks (obstacles / navaids)
+// are stored on the relevant Store objects (see ObstacleStore +
+// NavaidStore); we just write through to the stores here. The
+// visibility surface is purely advisory before initGl — tick() will
+// pick the change up on the next frame anyway.
+
+void Engine::setLayerEnabled(LayerId layer, bool enabled) noexcept {
+    const auto bit = static_cast<std::uint32_t>(layer);
+    if (bit >= 32u) return;
+    std::uint32_t cur = layerMask_.load(std::memory_order_relaxed);
+    std::uint32_t next;
+    do {
+        next = enabled ? (cur | (1u << bit)) : (cur & ~(1u << bit));
+        if (next == cur) return;
+    } while (!layerMask_.compare_exchange_weak(
+        cur, next, std::memory_order_relaxed));
+}
+
+bool Engine::layerEnabled(LayerId layer) const noexcept {
+    const auto bit = static_cast<std::uint32_t>(layer);
+    if (bit >= 32u) return true;
+    return (layerMask_.load(std::memory_order_relaxed) & (1u << bit)) != 0u;
+}
+
+void Engine::setLayerMask(std::uint32_t mask) noexcept {
+    // Mask off the high bits — only the 6 real layers exist.
+    layerMask_.store(mask & 0x3Fu, std::memory_order_relaxed);
+}
+
+std::uint32_t Engine::layerMask() const noexcept {
+    return layerMask_.load(std::memory_order_relaxed);
+}
+
+void Engine::setObstacleTypeFilter(std::uint32_t mask) noexcept {
+    obstacleTypeMask_.store(mask, std::memory_order_relaxed);
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ != nullptr) {
+        glState_->obstacleStore_.setTypeFilter(mask);
+    }
+#endif
+}
+
+void Engine::setAerodromeTypeFilter(std::uint32_t mask) noexcept {
+    aerodromeTypeMask_.store(mask, std::memory_order_relaxed);
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ != nullptr) {
+        glState_->aerodromeStore_.setTypeFilter(mask);
+    }
+#endif
+}
+
+void Engine::setNavaidTypeFilter(std::uint32_t mask) noexcept {
+    navaidTypeMask_.store(mask, std::memory_order_relaxed);
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ != nullptr) {
+        glState_->navaidStore_.setTypeFilter(mask);
+    }
+#endif
+}
+
 geo::OwnshipState Engine::ownshipState() const noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (glState_ == nullptr || glState_->ownshipStore_ == nullptr) {
@@ -1021,6 +1261,436 @@ OrientationMode Engine::orientationMode() const noexcept {
     return glState_->ownshipTracker_.orientationMode();
 #else
     return OrientationMode::NorthUp;
+#endif
+}
+
+// -----------------------------------------------------------------------
+// Phase 2 — aerodrome overlay surface
+// -----------------------------------------------------------------------
+
+bool Engine::openAerodromesDatabaseFromText(const std::string& text) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Mirror openObstaclesDatabaseFromText: cache the text if glState_
+    // is not ready yet so the next tick() applies it.
+    if (glState_ == nullptr) {
+        pendingAerodromeText_ = text;
+        return true;
+    }
+    if (!glState_->aerodromeStore_.loadFromText(text)) return false;
+    // Wire the renderer against the engine's private store. The
+    // renderer does NOT own the store — closeAerodromesDatabase() does
+    // the detach + close.
+    glState_->aerodromeRenderer_.attach(&glState_->aerodromeStore_);
+    glState_->visibleAerodromes_.store(0);
+    return true;
+#else
+    (void)text;
+    return false;
+#endif
+}
+
+bool Engine::openAerodromesDatabaseFromRecords(
+    const std::vector<aviation::parser::Aerodrome>& records) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) {
+        // The records path is used by the JNI worker thread. Cache
+        // the records in `pendingAerodromeText_` after serialising —
+        // we re-parse on the next tick so the parsing cost stays on
+        // the GL thread. For the small dataset (~460 rows) this is
+        // sub-millisecond; the records-path async overhead is wasted
+        // work for the aerodromes. The text path is preferred.
+        std::string text;
+        text.reserve(records.size() * 64);
+        text.append("ICAO,Name,Type,LatDD,LonDD,ElevFt\n");
+        for (const auto& r : records) {
+            text.append(r.icao);
+            text.push_back(',');
+            text.append(r.name);
+            text.push_back(',');
+            text.append(r.type);
+            text.push_back(',');
+            text.append(std::to_string(r.latDD));
+            text.push_back(',');
+            text.append(std::to_string(r.lonDD));
+            text.push_back(',');
+            text.append(std::to_string(r.elevFt));
+            text.push_back('\n');
+        }
+        pendingAerodromeText_ = std::move(text);
+        return true;
+    }
+    if (!glState_->aerodromeStore_.loadFromRecords(records)) return false;
+    glState_->aerodromeRenderer_.attach(&glState_->aerodromeStore_);
+    glState_->visibleAerodromes_.store(0);
+    return true;
+#else
+    (void)records;
+    return false;
+#endif
+}
+
+void Engine::closeAerodromesDatabase() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->aerodromeRenderer_.attach(nullptr);
+    glState_->aerodromeStore_.close();
+    glState_->visibleAerodromes_.store(0);
+#endif
+}
+
+AerodromesState Engine::aerodromesState() const noexcept {
+    AerodromesState out{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return out;
+    out.visible = glState_->visibleAerodromes_.load();
+    out.total   = static_cast<std::uint32_t>(glState_->aerodromeStore_.size());
+#endif
+    return out;
+}
+
+bool Engine::nearestAerodrome(double sx, double sy,
+                              NearestAerodromeResult& out) const noexcept {
+    out = NearestAerodromeResult{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (glState_->aerodromeStore_.empty()) return false;
+    if (glState_->width == 0u || glState_->height == 0u) return false;
+
+    // Hold the camera mutex for the screenToLatLon + Quadtree walk
+    // (the store is touched by tick() in the same window). The
+    // per-record re-projection below is read-only on the camera and
+    // does not need the lock.
+    double tapLat = 0.0, tapLon = 0.0;
+    std::vector<std::uint32_t> candidates;
+    candidates.reserve(16);
+    aviation::geo::Camera camCopy{};
+    {
+        std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+        // Step 1: inverse-projection (sx, sy) -> (lat, lon) honours
+        // headingOffsetRad — the same code path nativeScreenToLatLon
+        // uses.
+        glState_->cam_.screenToLatLon(sx, sy, tapLat, tapLon);
+        // Step 2: convert a 40 px tap radius to a degree radius at the
+        // current zoom. We use the same per-axis pxPerSlippyUnit
+        // factor as applyPixelScroll (Phase 1 fix), and include the
+        // cos(lat) Mercator correction for the Y path.
+        const int zi = static_cast<int>(std::floor(glState_->cam_.zoom + 1e-9));
+        if (zi < 0 || zi > 30) return false;
+        const double scale = static_cast<double>(1ULL << zi);
+        const double pxPerSlippyUnitX = scale * static_cast<double>(glState_->width)  / 4.0;
+        const double pxPerSlippyUnitY = scale * static_cast<double>(glState_->height) / 4.0;
+        constexpr double kPi = 3.14159265358979323846;
+        const double cosLat = std::cos(glState_->cam_.lat * (kPi / 180.0));
+        const double safeCosLat = (std::fabs(cosLat) < 1e-6) ? 1e-6 : cosLat;
+        constexpr double kRadiusPx = 40.0;
+        const double radiusDegLon = kRadiusPx * 360.0 / pxPerSlippyUnitX;
+        const double radiusDegLat = kRadiusPx * 360.0 * safeCosLat / pxPerSlippyUnitY;
+        // Sanity clamp — the Quadtree's SA frame is +/- 9 deg in lat
+        // and +/- 8.5 deg in lon; a 40-px tap at any reasonable zoom
+        // is well within that.
+        if (radiusDegLat > 5.0) return false;
+        if (radiusDegLon > 5.0) return false;
+        const aviation::geometry::Bounds<double> range{
+            tapLat - radiusDegLat, tapLat + radiusDegLat,
+            tapLon - radiusDegLon, tapLon + radiusDegLon,
+        };
+        // Step 3: walk the Quadtree. `nearestInRadius` returns up to
+        // maxOut ids; 16 is plenty for a 40-px radius.
+        glState_->aerodromeStore_.nearestInRadius(range, candidates, 16);
+        // Snapshot the camera so the per-record re-projection below
+        // does not need the lock.
+        camCopy = glState_->cam_;
+    }
+    if (candidates.empty()) return false;
+
+    // Step 4: re-project each candidate to screen and pick the
+    // closest by pixel distance. worldToScreen honours
+    // headingOffsetRad and uses the height-based Y factor (Phase 1
+    // fix).
+    double bestDist2 = 0.0;
+    std::uint32_t bestId = 0;
+    bool haveBest = false;
+    for (std::uint32_t id : candidates) {
+        const auto& rec = glState_->aerodromeStore_.record(id);
+        double px = 0.0, py = 0.0;
+        camCopy.worldToScreen(rec.latDD, rec.lonDD, px, py);
+        const double dx = px - sx;
+        const double dy = py - sy;
+        const double d2 = dx * dx + dy * dy;
+        if (!haveBest || d2 < bestDist2) {
+            bestDist2 = d2;
+            bestId = id;
+            haveBest = true;
+        }
+    }
+    if (!haveBest) return false;
+    // Reject anything outside 40 px (catches edge cases where the
+    // bbox overshoot landed a record just outside the radius).
+    constexpr double kMaxDistPx = 40.0;
+    if (bestDist2 > kMaxDistPx * kMaxDistPx) return false;
+
+    const auto& hit = glState_->aerodromeStore_.record(bestId);
+    out.hit    = true;
+    out.latDD  = hit.latDD;
+    out.lonDD  = hit.lonDD;
+    out.elevFt = hit.elevFt;
+    // Fixed-size NUL-terminated fields. `std::strncpy` with explicit
+    // NUL-fill is safer than std::memcpy when the source is not
+    // known to be NUL-terminated at the destination capacity. The
+    // parser guarantees a NUL at the end of each char[] so the
+    // strncpy's natural behaviour is fine.
+    std::strncpy(out.icao, hit.icao, sizeof(out.icao) - 1);
+    out.icao[sizeof(out.icao) - 1] = '\0';
+    std::strncpy(out.name, hit.name, sizeof(out.name) - 1);
+    out.name[sizeof(out.name) - 1] = '\0';
+    std::strncpy(out.type, hit.type, sizeof(out.type) - 1);
+    out.type[sizeof(out.type) - 1] = '\0';
+    return true;
+#else
+    (void)sx; (void)sy;
+    return false;
+#endif
+}
+
+// -----------------------------------------------------------------------
+// Phase E — navaids (VOR / DME / NDB) overlay surface
+// -----------------------------------------------------------------------
+
+bool Engine::openNavaidsDatabaseFromText(const std::string& text) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Mirror openAerodromesDatabaseFromText: cache the text if
+    // glState_ is not ready yet so the next tick() applies it.
+    if (glState_ == nullptr) {
+        pendingNavaidText_ = text;
+        return true;
+    }
+    if (!glState_->navaidStore_.loadFromText(text)) return false;
+    // Wire the renderer against the engine's private store. The
+    // renderer does NOT own the store — closeNavaidsDatabase() does
+    // the detach + close.
+    glState_->navaidRenderer_.attach(&glState_->navaidStore_);
+    glState_->visibleNavaids_.store(0);
+    return true;
+#else
+    (void)text;
+    return false;
+#endif
+}
+
+void Engine::closeNavaidsDatabase() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->navaidRenderer_.attach(nullptr);
+    glState_->navaidStore_.close();
+    glState_->visibleNavaids_.store(0);
+#endif
+}
+
+NavaidsState Engine::navaidsState() const noexcept {
+    NavaidsState out{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return out;
+    out.visible = glState_->visibleNavaids_.load();
+    out.total   = static_cast<std::uint32_t>(glState_->navaidStore_.size());
+#endif
+    return out;
+}
+
+bool Engine::nearestNavaid(double sx, double sy,
+                           NearestNavaidResult& out) const noexcept {
+    out = NearestNavaidResult{};
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return false;
+    if (glState_->navaidStore_.empty()) return false;
+    if (glState_->width == 0u || glState_->height == 0u) return false;
+
+    // Same hit-test pattern as nearestAerodrome (see lines above).
+    // The 40-px radius is a bit larger than the visible 80-px rose
+    // — but a Navaid's compass rose is the primary click target, so
+    // 40 px (half the rose's edge) is the right ballpark for a "tap
+    // near the centre" gesture. VORs clustered tightly (e.g. JSV
+    // and RAV at OR Tambo) are within ~5 km of each other, so the
+    // closest-by-screen-distance re-projection picks the one the
+    // user actually tapped.
+    double tapLat = 0.0, tapLon = 0.0;
+    std::vector<std::uint32_t> candidates;
+    candidates.reserve(16);
+    aviation::geo::Camera camCopy{};
+    {
+        std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+        glState_->cam_.screenToLatLon(sx, sy, tapLat, tapLon);
+        const int zi = static_cast<int>(std::floor(glState_->cam_.zoom + 1e-9));
+        if (zi < 0 || zi > 30) return false;
+        const double scale = static_cast<double>(1ULL << zi);
+        const double pxPerSlippyUnitX = scale * static_cast<double>(glState_->width)  / 4.0;
+        const double pxPerSlippyUnitY = scale * static_cast<double>(glState_->height) / 4.0;
+        constexpr double kPi = 3.14159265358979323846;
+        const double cosLat = std::cos(glState_->cam_.lat * (kPi / 180.0));
+        const double safeCosLat = (std::fabs(cosLat) < 1e-6) ? 1e-6 : cosLat;
+        constexpr double kRadiusPx = 40.0;
+        const double radiusDegLon = kRadiusPx * 360.0 / pxPerSlippyUnitX;
+        const double radiusDegLat = kRadiusPx * 360.0 * safeCosLat / pxPerSlippyUnitY;
+        if (radiusDegLat > 5.0) return false;
+        if (radiusDegLon > 5.0) return false;
+        const aviation::geometry::Bounds<double> range{
+            tapLat - radiusDegLat, tapLat + radiusDegLat,
+            tapLon - radiusDegLon, tapLon + radiusDegLon,
+        };
+        glState_->navaidStore_.nearestInRadius(range, candidates, 16);
+        camCopy = glState_->cam_;
+    }
+    if (candidates.empty()) return false;
+
+    double bestDist2 = 0.0;
+    std::uint32_t bestId = 0;
+    bool haveBest = false;
+    for (std::uint32_t id : candidates) {
+        const auto& rec = glState_->navaidStore_.record(id);
+        double px = 0.0, py = 0.0;
+        camCopy.worldToScreen(rec.latDD, rec.lonDD, px, py);
+        const double dx = px - sx;
+        const double dy = py - sy;
+        const double d2 = dx * dx + dy * dy;
+        if (!haveBest || d2 < bestDist2) {
+            bestDist2 = d2;
+            bestId = id;
+            haveBest = true;
+        }
+    }
+    if (!haveBest) return false;
+    constexpr double kMaxDistPx = 40.0;
+    if (bestDist2 > kMaxDistPx * kMaxDistPx) return false;
+
+    const auto& hit = glState_->navaidStore_.record(bestId);
+    out.hit       = true;
+    out.latDD     = hit.latDD;
+    out.lonDD     = hit.lonDD;
+    out.frequency = hit.frequency;
+    std::strncpy(out.ident, hit.ident, sizeof(out.ident) - 1);
+    out.ident[sizeof(out.ident) - 1] = '\0';
+    std::strncpy(out.name, hit.name, sizeof(out.name) - 1);
+    out.name[sizeof(out.name) - 1] = '\0';
+    std::strncpy(out.type, hit.type, sizeof(out.type) - 1);
+    out.type[sizeof(out.type) - 1] = '\0';
+    return true;
+#else
+    (void)sx; (void)sy;
+    return false;
+#endif
+}
+
+// -----------------------------------------------------------------------
+// Phase 2 follow-up — SDF font for aerodrome labels
+// -----------------------------------------------------------------------
+
+bool Engine::openSdfAtlasFromBytes(const std::string& bytes) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Mirrors openAerodromesDatabaseFromText: cache the bytes if
+    // glState_ is not up yet so the next tick() applies them on the
+    // GL thread. We deliberately do NOT touch glState_->sdfAtlas_
+    // here even when glState_ is up — the worker thread has no EGL
+    // context and the loader's setData() is just a CPU-side copy +
+    // flag-set (safe), but the actual glTexImage2D upload has to
+    // happen on the GL thread via ensureGlUploaded() inside the
+    // renderer's drawLabels(). We can hand the bytes to
+    // sdfAtlas_.setData() directly because the bytes are unchanged
+    // after the std::string copy lands in the loader's internal
+    // vector; no GL state is touched.
+    if (glState_ == nullptr) {
+        pendingSdfAtlas_ = bytes;
+        return true;
+    }
+    return glState_->sdfAtlas_.setData(
+        reinterpret_cast<const std::uint8_t*>(bytes.data()),
+        bytes.size());
+#else
+    (void)bytes;
+    return false;
+#endif
+}
+
+void Engine::closeSdfAtlas() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->sdfAtlas_.release();
+#endif
+}
+
+bool Engine::openOwnshipIconFromBytes(const std::string& bytes) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Mirror openSdfAtlasFromBytes: cache the raw PNG bytes in
+    // pendingOwnshipIcon_ if glState_ is not up yet so the next
+    // tick() decodes + uploads on the GL thread. If glState_ is up,
+    // we can decode + setData immediately because:
+    //   * PngDecoder::decode is a pure CPU operation (libpng
+    //     error-handling with setjmp, no GL).
+    //   * OwnshipIconAtlas::setData is a memcpy + flag-set (no GL).
+    //
+    // The actual glTexImage2D happens later, lazily, in
+    // OwnshipRenderer::drawFrame() -> ownshipIconAtlas_.ensureGlUploaded().
+    if (glState_ == nullptr) {
+        pendingOwnshipIcon_ = bytes;
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                            "openOwnshipIcon: glState_ null, cached %zu bytes",
+                            bytes.size());
+        return true;
+    }
+    std::vector<std::uint8_t> rgba;
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    if (!glState_->decoder_.decode(
+            reinterpret_cast<const std::uint8_t*>(bytes.data()),
+            bytes.size(), rgba, w, h)) {
+        __android_log_print(ANDROID_LOG_WARN, "AviationEngine",
+                            "openOwnshipIcon: PNG decode FAILED (%zu bytes)",
+                            bytes.size());
+        return false;
+    }
+    const bool ok = glState_->ownshipIconAtlas_.setData(rgba.data(), w, h);
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                        "openOwnshipIcon: decoded %u x %u, setData %s",
+                        w, h, ok ? "OK" : "FAILED");
+    return ok;
+#else
+    (void)bytes;
+    return false;
+#endif
+}
+
+void Engine::closeOwnshipIcon() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->ownshipIconAtlas_.release();
+#endif
+    pendingOwnshipIcon_.clear();
+}
+
+void Engine::setFlightPlans(
+    const std::vector<aviation::geo::FlightPlan>& plans) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ != nullptr) {
+        glState_->flightPlanStore_.setPlans(plans);
+    }
+#else
+    (void)plans;
+#endif
+}
+
+void Engine::setActiveFlightPlan(std::uint32_t id) noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return;
+    glState_->flightPlanStore_.setActive(id);
+#else
+    (void)id;
+#endif
+}
+
+std::uint32_t Engine::activeFlightPlan() const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) return 0u;
+    return glState_->flightPlanStore_.active();
+#else
+    return 0u;
 #endif
 }
 
