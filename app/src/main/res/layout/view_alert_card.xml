@@ -20,7 +20,7 @@
     android:clickable="true"
     android:focusable="true">
 
-    <View
+    <TextView
         android:id="@+id/alert_card_stripe"
         android:layout_width="6dp"
         android:layout_height="match_parent"
