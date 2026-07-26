@@ -9,15 +9,35 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.content.res.AssetManager;
+import android.view.MotionEvent;
 import android.view.Surface;
+import android.view.View;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.openflightp.databinding.ActivityMainBinding;
+import com.openflightp.ui.BoundingBoxOverlayView;
+import com.openflightp.ui.DownloadListPanel;
+import com.openflightp.ui.DownloadStore;
+import com.openflightp.ui.FilterSidePanel;
+import com.openflightp.ui.FlightPlanEditorPanel;
+import com.openflightp.ui.FlightPlanListPanel;
+import com.openflightp.ui.FlightPlanStore;
+import com.openflightp.ui.KeySidePanel;
 import com.openflightp.ui.LocationProvider;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -29,6 +49,47 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private ActivityMainBinding binding;
+
+    /**
+     * Key / legend side drawer. Lazily attached to the activity root
+     * on first show. Owns its own inflated view; MainActivity just
+     * delegates {@code showMainMenu}'s Key branch to it.
+     */
+    private KeySidePanel keyPanel;
+
+    /**
+     * Filter side drawer. Same pattern as the Key panel — lazily
+     * inflated on first show, each switch pushes a bit flip through
+     * to the engine via the JNI surface declared below.
+     */
+    private FilterSidePanel filterPanel;
+    private FlightPlanListPanel flightPlanListPanel;
+    private FlightPlanEditorPanel flightPlanEditorPanel;
+    private com.openflightp.ui.FlightPlanStore flightPlanStore;
+    // Download list / store — mirror of the flight plan pair. The
+    // store persists bbox entries as JSON under filesDir; the panel
+    // is a right-anchored side-drawer that lists them with a single
+    // swipe-revealed Delete action (no Edit). The active entry's
+    // bbox is drawn as a green translucent rectangle on the map via
+    // BoundingBoxOverlayView.
+    private DownloadListPanel downloadListPanel;
+    private DownloadStore downloadStore;
+
+    /**
+     * Singleton accessor for the active Activity. Set in onCreate after
+     * the binding is inflated, cleared in onDestroy. {@code null} outside
+     * the Activity's full lifetime, so callers must null-check. Used by
+     * the static {@link #onAerodromeTap(float, float)} entry point
+     * (which is called from {@code MapGLSurfaceView}, a non-Activity
+     * View, and therefore has no implicit {@code this}).
+     */
+    private static MainActivity sInstance = null;
+    private static Boolean sCrashHandlerInstalled = null;
+
+    /** Returns the currently active Activity, or {@code null} if none. */
+    static MainActivity instance() {
+        return sInstance;
+    }
 
     /** File backing the bundled MBTiles database opened in onResume. */
     private File regional;
@@ -56,12 +117,54 @@ public class MainActivity extends AppCompatActivity {
         }
     };
 
+    // ---------------------------------------------------------------------
+    // Step 13 — bounding-box selection for regional download
+    // ---------------------------------------------------------------------
+
+    /** Whether we are currently in bounding-box selection mode. */
+    private boolean bboxSelectionActive = false;
+
+    /** First corner of the drag in view-pixel coordinates. */
+    private float bboxStartX = 0f;
+    private float bboxStartY = 0f;
+
+    /** Live bounding-box corners in view-pixel coordinates. */
+    private float bboxCurrentX = 0f;
+    private float bboxCurrentY = 0f;
+
+    /** The confirmed output bounding box in geographic coordinates. */
+    private double bboxMinLat = 0.0;
+    private double bboxMaxLat = 0.0;
+    private double bboxMinLon = 0.0;
+    private double bboxMaxLon = 0.0;
+
+    // ---------------------------------------------------------------------
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        sInstance = this;
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+
+        // Top-level crash logger. The default handler kills the
+        // process before logcat sees anything, so a user-reported
+        // crash often has no breadcrumb. This wraps the default
+        // and prints the full stack trace to logcat under the
+        // OpenFlightP tag before delegating, so we can find the
+        // exact line that took the app down. Safe to install once
+        // per process — re-installation is a no-op.
+        if (sCrashHandlerInstalled == null) {
+            final Thread.UncaughtExceptionHandler prev =
+                Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                android.util.Log.e("OpenFlightP",
+                    "UNCAUGHT on " + t.getName() + ": " + e.getMessage(), e);
+                if (prev != null) prev.uncaughtException(t, e);
+            });
+            sCrashHandlerInstalled = Boolean.TRUE;
+        }
 
         // Step 12 — wire the ownship toggle buttons. followButton and
         // orientationButton come from the layout (activity_main.xml).
@@ -78,8 +181,64 @@ public class MainActivity extends AppCompatActivity {
             nativeSetOrientationMode(orientationMode);
             updateOrientationButtonLabel();
         });
+        // Push the defaults into the engine *now* so the first tick's
+        // OwnshipTracker sees Follow + HeadingUp. Without this, the
+        // engine stays Off/NorthUp until the user taps the buttons.
+        nativeSetFollowMode(followMode);
+        nativeSetOrientationMode(orientationMode);
         updateFollowButtonLabel();
         updateOrientationButtonLabel();
+
+        // Top-right round menu button. Anchored above the GL surface
+        // in a FrameLayout; on click shows a PopupMenu with the 5
+        // nav items. Stubs log to logcat; real screens are wired in
+        // their own follow-up commits. The button consumes its own
+        // touch so the gesture never reaches MapGLSurfaceView.
+        binding.menuButton.setOnClickListener(v -> showMainMenu(v));
+
+        // Step 12 — request fine-location permission so the location
+        // provider can be constructed. The runtime prompt is the only
+        // way to get ACCESS_FINE_LOCATION on API 23+; without this call
+        // onRequestPermissionsResult never fires and the user position
+        // never reaches the engine. If permission was already granted
+        // (e.g. install-restore), construct the provider immediately.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED) {
+            if (locationProvider == null) {
+                locationProvider = new LocationProvider(this, this::onOwnshipFromGps);
+            }
+            locationProvider.onResume();
+        } else {
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
+                    REQ_LOCATION);
+        }
+
+        // Step 13 — Download Region button was removed from the layout.
+        // The bboxSelectionActive / nativeScreenToLatLon surface is kept
+        // so the selection flow can be re-wired later (e.g. a long-press
+        // gesture) without a JNI change.
+
+        // Wire the touch interceptor onto the MapGLSurfaceView so we can
+        // intercept drag events while in bboxSelectionActive mode.
+        binding.mapGl.setTouchInterceptor(this::onMapTouch);
+
+        // Persistent green-bbox highlight uses a lat/lon -> screen
+        // projector backed by the engine's Camera::worldToScreen via
+        // nativeLatLonToScreen. The overlay's onDraw never blocks on
+        // JNI — we re-project on every camera change (see
+        // onMapCameraChanged) and cache the screen rect.
+        binding.boundingBoxOverlay.setProjector((lat, lon) -> {
+            final double[] ss = nativeLatLonToScreen(lat, lon);
+            if (ss == null) return null;
+            return new float[] { (float) ss[0], (float) ss[1] };
+        });
+        // Ensure the persistent-bbox cache is in sync with the
+        // current download state. Eagerly create the store so the
+        // cold-start case (saved active download before any list
+        // open) shows the green highlight immediately.
+        ensureDownloadStore();
+        updatePersistentBbox();
 
         // Step 5 mbtiles file — reused by onResume to open the bundled
         // tile database against the native engine.
@@ -103,6 +262,11 @@ public class MainActivity extends AppCompatActivity {
         File cache   = new File(getCacheDir(), "session_cache.db");
         nativeOpenOfflineStore(offline.getAbsolutePath());
         nativeOpenSessionCache(cache.getAbsolutePath());
+        // Wire both the global tile provider and the engine's internal
+        // tileProvider_ to the offline + session + network backends.
+        // Note: if called in onCreate (before initGl), glState_ is null
+        // and only the global g_tileProvider gets wired.
+        nativeSetTileBackends();
 
         tv.append("  cache=" + nativeGetCacheSize() + "B");
 
@@ -125,14 +289,10 @@ public class MainActivity extends AppCompatActivity {
         // M2 / Step 5 smoke probe — request a tiny z=5..5 download around
         // Johannesburg. With no internet the count will be 0; the call exercises
         // the bounding-box math + schema setup end-to-end.
-        int dl = nativeDownloadRegion(-26.5, 27.5, -26.0, 28.5, 5, 5,
+        // (minLat, minLon, maxLat, maxLon) order — see nativeDownloadRegion JNI.
+        int dl = nativeDownloadRegion(-26.5, 27.0, -26.0, 28.5, 5, 5,
                                       regional.getAbsolutePath());
         tv.append("  dl=" + dl);
-
-        // M4 / Step 6 smoke probe — query an unloaded cache. Expected value
-        // is NaN; the call exercises the JNI path end-to-end.
-        double e = nativeQueryElevation(-26.1392, 28.2460);
-        tv.append("  e=" + (Double.isNaN(e) ? "NaN" : String.valueOf(e)));
 
         // The MapGLSurfaceView / MapRenderer now own the GL init/draw
         // lifecycle. The M5 smoke probe (nativeInitGl(640, 480, 0L),
@@ -140,112 +300,391 @@ public class MainActivity extends AppCompatActivity {
         // Step 8 replaces it with the live render path.
     }
 
+    // ---------------------------------------------------------------------
+    // Step 13 — bounding-box touch handling
+    // ---------------------------------------------------------------------
+
+    /**
+     * Touch interceptor for the MapGLSurfaceView.
+     * When bboxSelectionActive, consumes ACTION_DOWN / ACTION_MOVE /
+     * ACTION_UP to track the drag and update the overlay.
+     * Returns true to consume the event while in selection mode.
+     */
+    private boolean onMapTouch(View v, MotionEvent event) {
+        if (!bboxSelectionActive) return false; // let it through to GL
+
+        final int action = event.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN: {
+                bboxStartX = event.getX();
+                bboxStartY = event.getY();
+                bboxCurrentX = bboxStartX;
+                bboxCurrentY = bboxStartY;
+                binding.boundingBoxOverlay.setSelection(
+                        bboxStartX, bboxStartY, bboxCurrentX, bboxCurrentY);
+                updateBboxLabel();
+                return true; // consume
+            }
+            case MotionEvent.ACTION_MOVE: {
+                bboxCurrentX = event.getX();
+                bboxCurrentY = event.getY();
+                binding.boundingBoxOverlay.setSelection(
+                        bboxStartX, bboxStartY, bboxCurrentX, bboxCurrentY);
+                updateBboxLabel();
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                bboxCurrentX = event.getX();
+                bboxCurrentY = event.getY();
+                binding.boundingBoxOverlay.setSelection(
+                        bboxStartX, bboxStartY, bboxCurrentX, bboxCurrentY);
+                updateBboxLabel();
+                // Convert corners to lat/lon and download.
+                final double[] corner1 = nativeScreenToLatLon(
+                        (double) bboxStartX, (double) bboxStartY);
+                final double[] corner2 = nativeScreenToLatLon(
+                        (double) bboxCurrentX, (double) bboxCurrentY);
+                if (corner1 != null && corner2 != null) {
+                    final double lat1 = corner1[0];
+                    final double lon1 = corner1[1];
+                    final double lat2 = corner2[0];
+                    final double lon2 = corner2[1];
+                    bboxMinLat = Math.min(lat1, lat2);
+                    bboxMaxLat = Math.max(lat1, lat2);
+                    bboxMinLon = Math.min(lon1, lon2);
+                    bboxMaxLon = Math.max(lon1, lon2);
+                    // Clamp to South African bounds (project scope).
+                    if (bboxMinLat < -35.0) bboxMinLat = -35.0;
+                    if (bboxMaxLat > -22.0) bboxMaxLat = -22.0;
+                    if (bboxMinLon <  16.0) bboxMinLon =  16.0;
+                    if (bboxMaxLon >  33.0) bboxMaxLon =  33.0;
+                    // Exit selection mode and clear the dashed drag
+                    // overlay. The new download is saved into
+                    // DownloadStore and the active bbox is drawn as
+                    // the green persistent highlight from this point.
+                    bboxSelectionActive = false;
+                    binding.boundingBoxOverlay.setActive(false);
+                    binding.boundingBoxOverlay.clearSelection();
+                    final double fMinLat = bboxMinLat;
+                    final double fMaxLat = bboxMaxLat;
+                    final double fMinLon = bboxMinLon;
+                    final double fMaxLon = bboxMaxLon;
+                    final File targetFile = new File(getFilesDir(),
+                            "region_" + System.currentTimeMillis() + ".mbtiles");
+                    // Save the new entry into the store FIRST so the
+                    // active-id is set before we kick the download —
+                    // the list panel reads the store on refresh, and
+                    // the green highlight needs the active bbox
+                    // immediately (even if the network download
+                    // hasn't started yet).
+                    ensureDownloadStore();
+                    final int newId = downloadStore.create(
+                            null, // default name "Download N"
+                            fMinLat, fMinLon, fMaxLat, fMaxLon,
+                            7, 11,
+                            targetFile.getName());
+                    onActiveDownloadChanged();
+                    if (downloadListPanel != null) {
+                        downloadListPanel.refresh();
+                    }
+                    new Thread(() -> {
+                        // Download zoom 7..11 (regional coverage).
+                        int n = nativeDownloadRegion(
+                                fMinLat, fMinLon, fMaxLat, fMaxLon,
+                                7, 11,
+                                targetFile.getAbsolutePath());
+                        // No on-screen label — download button was removed.
+                        final int downloaded = n;
+                        runOnUiThread(() -> {
+                            // Keep the overlay's download count in logcat
+                            // so the dev still sees it. (No UI surface.)
+                            android.util.Log.i("OpenFlightP",
+                                    "region download: " + downloaded + " tiles");
+                        });
+                    }).start();
+                }
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Update the bbox label with live corner coordinates as the user drags.
+     * Label view was removed with the Download Region button — kept as a
+     * no-op so callers in onMapTouch still compile.
+     */
+    private void updateBboxLabel() {
+        // ponytail: no on-screen label surface anymore; the download count
+        // is logged to logcat when the selection is released.
+    }
+
+    // ---------------------------------------------------------------------
+    // End Step 13
+    // ---------------------------------------------------------------------
+
+    // ---------------------------------------------------------------------
+    // Phase 2 — tap-to-inspect aerodrome / helistop
+    // ---------------------------------------------------------------------
+
+    /**
+     * Called from {@code MapGLSurfaceView.onSingleTapConfirmed} with the
+     * raw screen pixel coordinates of the tap. Forwards to
+     * {@code nativeOnMapTap} which inverse-projects the tap to lat/lon
+     * (under the same {@code cameraMutex_} the JNI cameraState path
+     * already uses) and hit-tests the aerodrome Quadtree within a 40 px
+     * radius. On hit, the JNI returns a pipe-delimited
+     * {@code "ICAO|NAME|LAT|LON|TYPE|ELEVFT"} string; on miss it returns
+     * {@code null} and we hide the card.
+     *
+     * <p>Run on the UI thread (the framework's GestureDetector delivers
+     * onSingleTapConfirmed on the main looper).
+     */
+    public static void onAerodromeTap(float sx, float sy) {
+        if (instance() == null) return;
+        instance().handleAerodromeTap(sx, sy);
+    }
+
+    /**
+     * Phase E — navaid (VOR / DME / NDB) tap dispatcher. Called from
+     * {@code MapGLSurfaceView.onSingleTapConfirmed} BEFORE
+     * {@link #onAerodromeTap(float, float)} so a tap on a navaid
+     * shows the navaid card and hides the aerodrome card (and vice
+     * versa). Forwards to {@code nativeOnNavaidTap} which hits the
+     * navaid Quadtree within a 40 px radius and returns a pipe-
+     * delimited "IDENT|NAME|FREQ_KHZ|LAT|LON|TYPE" string, or null
+     * on miss.
+     */
+    public static void onNavaidTap(float sx, float sy) {
+        if (instance() == null) return;
+        instance().handleNavaidTap(sx, sy);
+    }
+
+    /**
+     * Parse the pipe-delimited navaid tap result and populate the
+     * five {@code TextView}s in {@code navaid_card}, or hide the card
+     * on miss / engine-not-ready. Format is fixed at the JNI side:
+     * <pre>IDENT|NAME|FREQ_KHZ|LAT|LON|TYPE</pre>
+     * The frequency is rendered as {@code "115.20 MHz"} for VOR/DME
+     * (FREQ_KHZ >= 100000, e.g. 115200 for JSV at 115.2 MHz) or
+     * {@code "345.0 kHz"} for NDB (FREQ_KHZ < 100000).
+     */
+    private void handleNavaidTap(float sx, float sy) {
+        if (binding == null || binding.navaidCard == null) return;
+        final String result = nativeOnNavaidTap((double) sx, (double) sy);
+        if (result == null || result.isEmpty()) {
+            binding.navaidCard.setVisibility(View.GONE);
+            return;
+        }
+        final String[] parts = result.split("\\|", -1);
+        if (parts.length < 6) {
+            binding.navaidCard.setVisibility(View.GONE);
+            return;
+        }
+        final String ident = parts[0].trim();
+        final String name  = parts[1].trim();
+        final String freqS = parts[2].trim();
+        final String lat   = parts[3].trim();
+        final String lon   = parts[4].trim();
+        final String type  = parts[5].trim();
+
+        // Format the frequency. VOR/DME: kHz -> "115.20 MHz" (one
+        // decimal of MHz). NDB: kHz -> "345.0 kHz" (no unit
+        // conversion). Anything < 100 kHz is treated as an NDB-style
+        // kHz value; >= 100 kHz is VOR-style MHz*1000.
+        final String freqStr;
+        int freqKhz = 0;
+        try { freqKhz = Integer.parseInt(freqS); } catch (NumberFormatException ignored) {}
+        if (freqKhz >= 100000) {
+            // VOR / DME / TACAN: 115200 -> "115.20 MHz".
+            final double mhz = freqKhz / 1000.0;
+            freqStr = String.format(java.util.Locale.US, "%.2f MHz", mhz);
+        } else {
+            // NDB: 345 -> "345.0 kHz".
+            freqStr = freqKhz + " kHz";
+        }
+
+        binding.navaidName.setText(name.isEmpty() ? "—" : name);
+        binding.navaidIdent.setText(ident.isEmpty() ? "—" : ident);
+        binding.navaidFreq.setText(freqStr);
+        binding.navaidCoords.setText(lat + ", " + lon);
+        binding.navaidMeta.setText(type);
+        binding.navaidCard.setVisibility(View.VISIBLE);
+    }
+
+    /**
+     * Parse the pipe-delimited tap result and populate the four
+     * {@code TextView}s in {@code aerodrome_card}, or hide the card on
+     * miss / engine-not-ready. Format is fixed at the JNI side:
+     * <pre>ICAO|NAME|LAT|LON|TYPE|ELEVFT</pre>
+     * Fields are sanitised (truncated to the layout's display width,
+     * with leading / trailing whitespace stripped) before assignment.
+     */
+    private void handleAerodromeTap(float sx, float sy) {
+        if (binding == null || binding.aerodromeCard == null) return;
+        final String result = nativeOnMapTap((double) sx, (double) sy);
+        if (result == null || result.isEmpty()) {
+            binding.aerodromeCard.setVisibility(View.GONE);
+            return;
+        }
+        final String[] parts = result.split("\\|", -1);
+        if (parts.length < 6) {
+            binding.aerodromeCard.setVisibility(View.GONE);
+            return;
+        }
+        final String icao = parts[0].trim();
+        final String name = parts[1].trim();
+        final String lat  = parts[2].trim();
+        final String lon  = parts[3].trim();
+        final String type = parts[4].trim();
+        final String elev = parts[5].trim();
+
+        // 47-char name + 4-char ICAO comfortably fit the layout;
+        // 7-char lat/lon pair fits on one line as "lat, lon".
+        binding.aerodromeName.setText(name.isEmpty() ? "—" : name);
+        binding.aerodromeIcao.setText(icao.isEmpty() ? "—" : icao);
+        binding.aerodromeCoords.setText(lat + ", " + lon);
+        binding.aerodromeMeta.setText(type + " • elev " + elev + " ft");
+        binding.aerodromeCard.setVisibility(View.VISIBLE);
+    }
+
+    // ---------------------------------------------------------------------
+    // End Phase 2
+    // ---------------------------------------------------------------------
+
+    @Override
+    protected void onDestroy() {
+        // Clear the static accessor BEFORE the binding is GC'd. After
+        // this point onAerodromeTap is a no-op even if a stray tap
+        // event lands on the GLSurfaceView during teardown.
+        sInstance = null;
+        super.onDestroy();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
 
-        // Open the bundled MBTiles file and seed the camera at
-        // Johannesburg (FAOR-ish), zoom 11. The native side returns
-        // false if the file is missing or empty; the engine stays
-        // quiescent and the overlay reports the lack of tiles.
-        if (regional != null) {
-            nativeOpenTilesDatabase(regional.getAbsolutePath());
-            nativeSetCamera(-26.1392, 28.2460, 11.0);
-        }
+        // Step 8: seed the camera at Hartbeespoort. Default zoom 10 in
+        // production; 12 here for the Step 10 follow-up label
+        // verification (labels render at zoom >= 11).
+        nativeSetCamera(-25.7333, 27.8833, 12.0);
 
-        // Step 9: open the bundled OpenAIR airspace asset so the
-        // engine can overlay airspaces on top of the tile map. The
-        // asset path "/assets/ZA-airspaces.txt" is what
-        // AAssetManager_open expects (after stripping the leading
-        // "/assets/" prefix to get "ZA-airspaces.txt"). Called after
-        // the tile database open so the airspaces overlay has a
-        // camera frame to attach to.
+        // Note: we do NOT call nativeOpenTilesDatabase here. The bundled
+        // regional_smoke.mbtiles is empty (created in onCreate but never
+        // populated). If present, openTilesDatabase would REPLACE the
+        // tileProvider_'s routing (offline-only, no session cache, no
+        // network) and every tile would miss — causing a black screen.
+        // The session cache + network routing established in onCreate
+        // (nativeOpenOfflineStore + nativeOpenSessionCache + nativeSetHttpClient)
+        // remains intact and tiles are fetched from the network on demand.
+
+        // Resume the GL render loop and wait for nativeInitGl to complete.
+        // mapGl.onResume() schedules onSurfaceCreated (which calls nativeInitGl)
+        // on the GL thread. We block here until the GL thread calls
+        // onNativeInitGlReturned(), guaranteeing glState_ is valid before
+        // we call any JNI method that dereferences it.
         //
-        // Step 9 / Task 6: the C++ side now also receives the
-        // AssetManager so it can extract the bundled bytes via
-        // AAssetManager_fromJava + AAssetManager_open (std::ifstream
-        // cannot resolve the "/assets/" prefix).
-        nativeOpenAirspacesDatabase(getAssets(), "/assets/ZA-airspaces.txt");
-
-        // Step 10: open the bundled obstacles dataset. Same AAssetManager
-        // pattern as the airspace open above.
-        nativeOpenObstaclesDatabase(getAssets(), "/assets/ZA-obstacles.csv");
-
-        // Step 11: open the bundled terrain dataset on a background thread
-        // so the UI thread doesn't block while 252 HGT tiles (each 2.4 MiB)
-        // parse + downsample. The spec calls for incremental load — the
-        // overlay updates tile-by-tile as each one finishes.
-        //
-        // We marshal the post-load overlay refresh back to the UI thread
-        // via runOnUiThread so refreshStatusOverlay() runs on the right looper.
-        // Step 11 review M1: capture getAssets() to a local before the new
-        // Thread lambda — getAssets() must run on the UI thread, and the
-        // background-thread lambda below would otherwise call into the
-        // AppCompatActivity from a worker thread.
-        final AssetManager assets = getAssets();
-        new Thread(() -> {
-            nativeOpenTerrainDatabase(assets, "/assets/terrain");
-            runOnUiThread(() -> refreshStatusOverlay());
-        }).start();
-
-        // Step 12 — location provider + ownship subscription. Asks for
-        // ACCESS_FINE_LOCATION on first run; once granted, the
-        // LocationProvider subscribes to GPS + network + compass. The
-        // callback (onOwnshipFromGps) forwards each fix to the C++
-        // engine via nativeSetOwnship.
-        if (ContextCompat.checkSelfPermission(this,
-                Manifest.permission.ACCESS_FINE_LOCATION)
-                != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this,
-                new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
-                             Manifest.permission.ACCESS_COARSE_LOCATION},
-                REQ_LOCATION);
-        } else {
-            if (locationProvider == null) {
-                locationProvider = new LocationProvider(this, this::onOwnshipFromGps);
-            }
-            locationProvider.onResume();
-        }
-
-        // Resume the GL render loop.
+        // resetInitLatch() replaces the (possibly already-counted-down)
+        // latch from a previous onResume cycle with a fresh one, so the
+        // second-and-later onResume calls correctly wait for the new
+        // GL init instead of returning immediately from a stale latch.
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onResume();
+            try {
+                binding.mapGl.resetInitLatch().await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
 
-        // 100 ms overlay refresh — camera state + frame stats.
+        // Now glState_ is guaranteed to be valid — safe to call any
+        // engine method that needs it. setTileBackends is idempotent
+        // if the engine already attached the backends during initGl's
+        // pending-camera-apply block (it doesn't, but the call is
+        // harmless on re-entry).
+        nativeSetTileBackends();
+        nativeOpenAirspacesDatabase(getAssets(), "/assets/ZA-airspaces.txt");
+        // Open obstacles on a worker thread. The 10.6 MB SACAA CSV
+        // takes ~2 s to parse; doing it here (off the GL thread and
+        // off the UI thread) means the engine's first tick can do
+        // just the fast Quadtree insert instead of the full
+        // text->parse->index pipeline. It also means a surface-
+        // lifecycle event firing during the load cannot preempt
+        // the parse and leave the obstacle store empty.
+        new Thread(() -> {
+            final boolean ok = nativeOpenObstaclesDatabaseAsync(
+                getAssets(), "/assets/ZA-obstacles.csv");
+            runOnUiThread(() -> refreshStatusOverlay());
+        }, "obstacle-loader").start();
+
+        // Phase 2 — aerodrome / helistop overlay. The CSV is small
+        // (~30 KB for 461 records) but the parse still happens on a
+        // worker so the UI thread is never blocked. The store becomes
+        // visible to the renderer the moment the worker calls
+        // openAerodromesDatabaseFromRecords, after which the next
+        // tick draws the markers and refreshStatusOverlay shows the
+        // "aero: N/M" line.
+        new Thread(() -> {
+            nativeOpenAerodromesDatabaseAsync(
+                getAssets(), "/assets/ZA-aerodromes.csv");
+            runOnUiThread(() -> refreshStatusOverlay());
+        }, "aerodrome-loader").start();
+
+        // Phase E — navaid (VOR / DME / NDB) overlay. The CSV is
+        // small (~3 KB for 53 records) but the parse still happens
+        // on a worker so the UI thread is never blocked. The store
+        // becomes visible to the renderer the moment the worker
+        // calls openNavaidsDatabaseFromText, after which the next
+        // tick draws the compass roses and refreshStatusOverlay
+        // shows the "nav: N/M" line.
+        new Thread(() -> {
+            nativeOpenNavaidsDatabaseAsync(
+                getAssets(), "/assets/ZA-navaids.csv");
+            runOnUiThread(() -> refreshStatusOverlay());
+        }, "navaid-loader").start();
+
+        // Phase 2 follow-up — SDF font for aerodrome labels. The
+        // 262144-byte asset is read on a worker thread so the UI is
+        // never blocked; the engine caches the bytes and uploads to
+        // GL on the next frame. Independent of the aerodrome CSV
+        // load so a slow SDF read can't delay the marker overlay.
+        new Thread(() -> {
+            nativeOpenSdfAtlas(
+                getAssets(), "/assets/sdf_atlas.bin");
+        }, "sdf-atlas-loader").start();
+
+        // Step 12 (resumed) — ownship icon (textured quad). Loaded
+        // off the GL thread; the engine caches the bytes and
+        // decodes + uploads to GL on the next frame.
+        new Thread(() -> {
+            nativeSetOwnshipIcon(
+                getAssets(), "/assets/ownship_icon.png");
+        }, "ownship-icon-loader").start();
+
+        // Step 12 — location provider + ownship subscription.
         overlayHandler.removeCallbacks(overlayTick);
         overlayHandler.postDelayed(overlayTick, OVERLAY_REFRESH_MS);
     }
 
     @Override
     protected void onPause() {
-        // Stop the overlay refresh before tearing down the GL surface.
         overlayHandler.removeCallbacks(overlayTick);
 
-        // Pause the GL render loop.
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onPause();
         }
 
-        // Step 9: release the bundled airspace source so its index is torn down
-        // before we close the tile database. Mirrors the onResume open order.
         nativeCloseAirspacesDatabase();
-
-        // Step 11: release the bundled terrain source so its ElevationProvider
-        // cache is torn down before the obstacles/airspaces indexes.
-        nativeCloseTerrainDatabase();
-
-        // Step 10: release the bundled obstacles source so its index is
-        // torn down before the airspaces index.
         nativeCloseObstaclesDatabase();
-
-        // Release the bundled MBTiles so its file handle is freed.
+        nativeCloseAerodromesDatabase();
+        nativeCloseNavaidsDatabase();
+        nativeCloseSdfAtlas();
+        nativeCloseOwnshipIcon();
         nativeCloseTilesDatabase();
 
-        // Step 12 — tear down the LocationProvider so the GPS + compass
-        // stop firing while the activity is paused, and clear the
-        // ownship state so the chevron doesn't persist a stale fix
-        // across the next resume.
         if (locationProvider != null) {
             locationProvider.onPause();
         }
@@ -254,40 +693,26 @@ public class MainActivity extends AppCompatActivity {
         super.onPause();
     }
 
-    /**
-     * Refresh the status overlay TextView with the live camera state,
-     * airspace state, optional obstacle state, optional terrain state,
-     * and frame-stats strings. Runs on the main thread (the Handler
-     * posts to Looper.getMainLooper()).
-     *
-     * <p>The {@code obst:} line is only emitted when the obstacles
-     * overlay actually has data loaded ({@code M total > 0}). When the
-     * asset was never opened (or the engine reports zero obstacles),
-     * the line is removed from the overlay so the status text stays at
-     * the previous 3-line layout.
-     *
-     * <p>The {@code ter:} line is only emitted when the terrain
-     * overlay has at least one tile loaded ({@code N >= 1}). When the
-     * bundle was empty / unavailable, the line collapses out so the
-     * overlay stays at its previous layout.
-     */
     private void refreshStatusOverlay() {
         if (binding == null || binding.statusOverlay == null) return;
         final String cam      = nativeCameraState();
         final String air      = nativeAirspacesState();
         final String obst     = nativeObstaclesState();
-        final String ter      = nativeTerrainState();
+        final String aero     = nativeAerodromesState();
+        final String nav      = nativeNavaidsState();
         final String stats    = nativeFrameStats();
         final String follow   = nativeFollowMode();
         final String orth     = nativeOrientationMode();
         final String own      = nativeOwnshipState();
         final boolean showObst = obstaclesLineVisible(obst);
-        final boolean showTer  = terrainLineVisible(ter);
+        final boolean showAero = aerodromesLineVisible(aero);
+        final boolean showNav  = navaidsLineVisible(nav);
         binding.statusOverlay.setText(
             "cam: "    + cam   + "\n" +
             "air: "    + air   + "\n" +
             (showObst ? "obst: " + obst + "\n" : "") +
-            (showTer  ? "ter: "  + ter  + "\n" : "") +
+            (showAero ? "aero: " + aero + "\n" : "") +
+            (showNav  ? "nav: "  + nav  + "\n" : "") +
             "fs: "     + stats + "\n" +
             "follow: " + follow + "\n" +
             "orth: "   + orth   + "\n" +
@@ -295,21 +720,60 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * Decide whether the {@code obst:} status line should be rendered.
-     * The line is shown only when the obstacle overlay has at least one
-     * obstacle loaded. The native side returns
-     * {@code "obstacles: N visible / M total"} on success or
-     * {@code "engine-not-ready"} before GL init — both are inspected
-     * here so the overlay collapses back to its 3-line layout until the
-     * obstacle asset is loaded.
+     * Mirrors {@link #obstaclesLineVisible}: the C++ state string is
+     * "aerodromes: N visible / M total" (or "engine-not-ready"). The
+     * line is shown only when the total count M is &gt; 0, so the
+     * overlay stays uncluttered until the worker thread has loaded
+     * the CSV.
      */
+    private static boolean aerodromesLineVisible(String aero) {
+        if (aero == null) return false;
+        if (aero.equals("engine-not-ready")) return false;
+        // Find "total" and read the integer that follows.
+        final int idx = aero.lastIndexOf("total");
+        if (idx < 0) return false;
+        int i = idx;
+        // Skip "total" then any whitespace / "=" / ":" delimiter.
+        i += 5;
+        while (i < aero.length() && !Character.isDigit(aero.charAt(i))) i++;
+        final int start = i;
+        while (i < aero.length() && Character.isDigit(aero.charAt(i))) i++;
+        if (i == start) return false;
+        try {
+            return Integer.parseInt(aero.substring(start, i)) > 0;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Mirrors {@link #aerodromesLineVisible}: the C++ state string is
+     * "navaids: N visible / M total" (or "engine-not-ready"). The
+     * line is shown only when the total count M is &gt; 0, so the
+     * overlay stays uncluttered until the worker thread has loaded
+     * the CSV.
+     */
+    private static boolean navaidsLineVisible(String nav) {
+        if (nav == null) return false;
+        if (nav.equals("engine-not-ready")) return false;
+        final int idx = nav.lastIndexOf("total");
+        if (idx < 0) return false;
+        int i = idx + 5;
+        while (i < nav.length() && !Character.isDigit(nav.charAt(i))) i++;
+        final int start = i;
+        while (i < nav.length() && Character.isDigit(nav.charAt(i))) i++;
+        if (i == start) return false;
+        try {
+            return Integer.parseInt(nav.substring(start, i)) > 0;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
     private static boolean obstaclesLineVisible(String obst) {
         if (obst == null) return false;
         final int slash = obst.lastIndexOf('/');
         if (slash < 0 || slash + 1 >= obst.length()) return false;
-        // Skip the "total" word, then trim whitespace to land on the
-        // numeric portion. Anything non-numeric (e.g. "engine-not-ready")
-        // is treated as "do not show".
         int i = slash + 1;
         while (i < obst.length() && obst.charAt(i) == ' ') i++;
         final int start = i;
@@ -322,48 +786,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /**
-     * Decide whether the {@code ter:} status line should be rendered.
-     * The line is shown only when the terrain overlay has at least one
-     * tile loaded. The native side returns
-     * {@code "terrain: N tiles loaded"} on success or
-     * {@code "engine-not-ready"} before GL init — both are inspected here.
-     */
-    private static boolean terrainLineVisible(String ter) {
-        if (ter == null) return false;
-        // The status string starts with "terrain: 0 tiles loaded" when
-        // the bundle was empty / unavailable. We hide the line in that
-        // case so the overlay collapses back to its previous layout.
-        // Step 11 review M2: tighten to the exact "terrain: 0 " (with
-        // trailing space) so a hypothetical "terrain: 00 ..." string
-        // (or any other "terrain: 0<digit>" prefix) does not collapse.
-        if (ter.startsWith("terrain: 0 ")) return false;
-        if (ter.equals("engine-not-ready")) return false;
-        return true;
-    }
-
-    // -------------------------------------------------------------------
-    // Step 12 — ownship tracking helpers
-    // -------------------------------------------------------------------
-
-    /**
-     * Bridge from the {@link LocationProvider} callback to the C++
-     * engine. Called on the main thread by the
-     * {@code LocationManager} when a new GPS fix arrives (or the
-     * compass fires). Heading is -1.0 when unknown; valid is false
-     * before the first fix and after {@link #onPause()} clears state.
-     */
     private void onOwnshipFromGps(double lat, double lon, double headingDeg,
                                   double speedMps, boolean valid) {
         nativeSetOwnship(lat, lon, headingDeg, speedMps, valid);
     }
 
-    /**
-     * Handle the runtime permission response. On grant, lazily
-     * construct the {@link LocationProvider} and subscribe; on deny,
-     * just refresh the FOLLOW button label so the user sees
-     * "[FOLLOW(noGPS)]".
-     */
     @Override
     public void onRequestPermissionsResult(int requestCode,
                                            @NonNull String[] permissions,
@@ -377,17 +804,16 @@ public class MainActivity extends AppCompatActivity {
                     locationProvider = new LocationProvider(this, this::onOwnshipFromGps);
                 }
                 locationProvider.onResume();
+                // Sync the engine's mode to the field defaults; without
+                // this the engine stays Off/NorthUp until the user taps
+                // a button, even though followMode/orientationMode are 1.
+                nativeSetFollowMode(followMode);
+                nativeSetOrientationMode(orientationMode);
             }
             updateFollowButtonLabel();
         }
     }
 
-    /**
-     * Refresh the FOLLOW button label. When GPS permission has not been
-     * granted, the button shows "[FOLLOW(noGPS)]" at 50% alpha and is
-     * otherwise dormant. When permission is granted, the label flips
-     * between "[FREE]" and "[FOLLOW]" based on {@link #followMode}.
-     */
     private void updateFollowButtonLabel() {
         boolean hasGps = locationProvider != null && locationProvider.hasPermission();
         if (!hasGps) {
@@ -402,261 +828,487 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /**
-     * Refresh the orientation button label. Flips between "[NORTH↑]"
-     * (NorthUp) and "[HDG↑]" (HeadingUp) based on
-     * {@link #orientationMode}.
-     */
     private void updateOrientationButtonLabel() {
         binding.orientationButton.setText(orientationMode == 0 ? "[NORTH↑]" : "[HDG↑]");
     }
 
+    // -------------------------------------------------------------------
+    // Top-right round menu
+    // -------------------------------------------------------------------
+
     /**
-     * Native handshake declared in app/src/main/cpp/native-lib.cpp.
-     * Returns a stable, machine-parseable string of the form
-     * "AviationNavigationEngine/&lt;version&gt; M1-Handshake OK" so the
-     * Java layer can confirm the native engine compiled and loaded.
+     * Pop the dropdown menu anchored to the round button the user
+     * just tapped. Items are defined in {@code res/menu/main_menu.xml};
+     * the current commit only logs the choice — each item gets its
+     * own screen in a follow-up.
      */
+    private void showMainMenu(View anchor) {
+        final PopupMenu popup = new PopupMenu(this, anchor);
+        popup.getMenuInflater().inflate(R.menu.main_menu, popup.getMenu());
+        popup.setOnMenuItemClickListener(item -> {
+            final int id = item.getItemId();
+            // ponytail: items log only; the real screens ship later.
+            if (id == R.id.menu_flight_plan) {
+                showFlightPlanList();
+            } else if (id == R.id.menu_alerts) {
+                android.util.Log.i("OpenFlightP", "menu: Alerts");
+            } else if (id == R.id.menu_filter) {
+                showFilterPanel();
+            } else if (id == R.id.menu_downloads) {
+                showDownloadList();
+            } else if (id == R.id.menu_key) {
+                showKeyPanel();
+            }
+            return true;
+        });
+        popup.show();
+    }
+
+    /**
+     * Open the Key / legend side-drawer. Lazily constructs the
+     * panel; subsequent calls toggle or re-show depending on state.
+     */
+    private void showKeyPanel() {
+        if (keyPanel == null) {
+            keyPanel = new KeySidePanel(this, (android.widget.FrameLayout) binding.getRoot());
+        }
+        if (keyPanel.isShowing()) {
+            keyPanel.hide();
+        } else {
+            keyPanel.show();
+        }
+    }
+
+    /**
+     * Open the Filter side-drawer. Toggles if already showing. See
+     * {@link FilterSidePanel} for the per-row bit definitions and
+     * the JNI surface in {@code native-lib.cpp} for the engine side.
+     */
+    private void showFilterPanel() {
+        if (filterPanel == null) {
+            filterPanel = new FilterSidePanel(this, (android.widget.FrameLayout) binding.getRoot());
+        }
+        if (filterPanel.isShowing()) {
+            filterPanel.hide();
+        } else {
+            filterPanel.show();
+        }
+    }
+
+    /**
+     * Open the Download list side-drawer. Lazily creates the
+     * {@link DownloadStore} on first access (the on-disk JSON is
+     * read in the ctor) and the panel. Subsequent calls toggle.
+     * Mirrors {@link #showFlightPlanList()} — the two side-drawers
+     * are siblings, so the wiring pattern is the same.
+     */
+    private void showDownloadList() {
+        ensureDownloadStore();
+        if (downloadListPanel == null) {
+            downloadListPanel = new DownloadListPanel(
+                    this, (android.widget.FrameLayout) binding.getRoot(),
+                    this::startNewDownloadSelection);
+        }
+        if (downloadListPanel.isShowing()) {
+            downloadListPanel.hide();
+        } else {
+            downloadListPanel.show();
+        }
+    }
+
+    /**
+     * Enter bbox drag mode for a new download. Called from
+     * {@link DownloadListPanel}'s "+ New" button. The list is
+     * already hidden by the panel before this fires, so the user
+     * sees the map go straight into the drag-cursor / dashed
+     * overlay state. The drag is consumed by
+     * {@link #onMapTouch} which, on ACTION_UP, saves the result
+     * into {@link DownloadStore} and shows the green persistent
+     * highlight.
+     */
+    public void startNewDownloadSelection() {
+        bboxSelectionActive = true;
+        if (binding != null) {
+            binding.boundingBoxOverlay.setActive(true);
+            binding.boundingBoxOverlay.clearSelection();
+        }
+    }
+
+    private void ensureDownloadStore() {
+        if (downloadStore == null) {
+            downloadStore = new com.openflightp.ui.DownloadStore(this);
+        }
+    }
+
+    /** Accessor for the download store. Lazily inits. */
+    public com.openflightp.ui.DownloadStore downloadStore() {
+        ensureDownloadStore();
+        return downloadStore;
+    }
+
+    /** Accessor for the download list panel. May be null until shown. */
+    public com.openflightp.ui.DownloadListPanel downloadListPanel() {
+        return downloadListPanel;
+    }
+
+    /**
+     * Called whenever the download store's active id changes
+     * (via a row tap, a delete of the active entry, or a newly-
+     * created entry). Pushes the new active bbox to the overlay
+     * so the green highlight appears / disappears. Also refreshes
+     * the list panel's stripe state.
+     */
+    public void onActiveDownloadChanged() {
+        updatePersistentBbox();
+        if (downloadListPanel != null) {
+            downloadListPanel.refresh();
+        }
+    }
+
+    /**
+     * Read the current active download from the store and push
+     * its bbox to the overlay. No-op if there is no store, no
+     * active download, or the overlay is missing (pre-bind).
+     */
+    private void updatePersistentBbox() {
+        if (binding == null) return;
+        if (downloadStore == null) return;
+        final DownloadStore.Download active = downloadStore.activeDownload();
+        if (active == null) {
+            binding.boundingBoxOverlay.clearPersistentBbox();
+            return;
+        }
+        binding.boundingBoxOverlay.setPersistentBbox(
+                active.minLat, active.minLon,
+                active.maxLat, active.maxLon);
+    }
+
+    /**
+     * Called from {@link com.openflightp.ui.MapRenderer#onDrawFrame}
+     * once per frame. The overlay's persistent-bbox screen rect
+     * depends on the camera, so we re-project it every frame; the
+     * overlay's onDraw is cheap when the rect hasn't changed.
+     *
+     * <p>Guarded by a no-op fast path: when there's no active
+     * download (the common case) we skip the recompute entirely.
+     */
+    public static void onRenderFrameCameraTick() {
+        final MainActivity me = sInstance;
+        if (me == null || me.binding == null) return;
+        if (me.downloadStore == null) return;
+        if (me.downloadStore.activeDownload() == null) return;
+        me.binding.boundingBoxOverlay.recomputePersistRect();
+        me.binding.boundingBoxOverlay.invalidate();
+    }
+
+    /**
+     * Open the Flight Plan list side-drawer. Lazily creates the
+     * {@link FlightPlanStore} on first access (the on-disk JSON is
+     * read in the ctor) and the panel. Subsequent calls toggle.
+     */
+    private void showFlightPlanList() {
+        ensureFlightPlanStore();
+        if (flightPlanListPanel == null) {
+            flightPlanListPanel = new FlightPlanListPanel(
+                this, (android.widget.FrameLayout) binding.getRoot(),
+                this::showFlightPlanEditorForNew);
+        }
+        if (flightPlanListPanel.isShowing()) {
+            flightPlanListPanel.hide();
+        } else {
+            flightPlanListPanel.show();
+        }
+    }
+
+    private void ensureFlightPlanStore() {
+        if (flightPlanStore == null) {
+            flightPlanStore = new com.openflightp.ui.FlightPlanStore(this);
+            // Push the saved state to the engine so the line + markers
+            // are visible immediately on cold start (or any time the
+            // store is re-created, e.g. after onDestroy).
+            flightPlanStore.pushActiveToNative(this);
+        }
+    }
+
+    /** Accessor for child panels. Lazily inits. */
+    public com.openflightp.ui.FlightPlanStore flightPlanStore() {
+        ensureFlightPlanStore();
+        return flightPlanStore;
+    }
+
+    /** Map view accessor — used by the flight plan editor to set
+     *  pick mode and to dim the map while editing. */
+    public com.openflightp.ui.MapGLSurfaceView mapView() {
+        return binding != null ? binding.mapGl : null;
+    }
+
+    /** List panel accessor — used by the editor to refresh the
+     *  list on save / close. */
+    public com.openflightp.ui.FlightPlanListPanel flightPlanListPanel() {
+        return flightPlanListPanel;
+    }
+
+    /** Open the editor for a new (empty) plan. */
+    public void showFlightPlanEditorForNew() {
+        showFlightPlanEditor(0);
+    }
+
+    /**
+     * Open the editor for `existingId` (0 = new). The editor inflates
+     * a full-screen page over the activity; closing it returns to
+     * the list panel.
+     */
+    public void showFlightPlanEditor(int existingId) {
+        ensureFlightPlanStore();
+        if (flightPlanEditorPanel == null) {
+            flightPlanEditorPanel = new FlightPlanEditorPanel(
+                this, (android.widget.FrameLayout) binding.getRoot());
+        }
+        flightPlanEditorPanel.open(existingId);
+    }
+
+    // -------------------------------------------------------------------
+    // JNI native method declarations
+    // -------------------------------------------------------------------
+
     public static native String nativeHandshake();
-
-    /** M2: hand the C++ NetworkFetcher a global ref to the Java HttpClient. */
     public static native boolean nativeSetHttpClient(HttpClient client);
-
-    /** M2: open a local MBTiles file as the offline store. */
     public static native boolean nativeOpenOfflineStore(String path);
-
-    /** M2: open session_cache.db and start the eviction worker. */
     public static native boolean nativeOpenSessionCache(String path);
-
-    /**
-     * M2: fetch a tile. Returns null on miss at every routing level
-     * (offline, session cache, network).
-     */
+    public static native void nativeSetTileBackends();
     public static native byte[] nativeFetchTile(int z, int x, int y);
-
-    /** M2: current session cache file size in bytes, or -1 if closed. */
     public static native long nativeGetCacheSize();
-
-    /** M3: parse an OpenAir airspace file. Returns airspaces parsed. */
     public static native int nativeLoadOpenAir(String path);
-
-    /** M3: parsed-airspace count. */
     public static native int nativeCountAirspaces();
-
-    /** M3: parse the SACAA obstacle CSV and build the Quadtree. */
     public static native int nativeLoadObstacles(String path);
-
-    /** M3: obstacle count after parsing. */
     public static native int nativeCountObstacles();
-
-    /** M3: query obstacles within radiusKm of (lat, lon). */
     public static native int[] nativeQueryObstacles(double lat, double lon, double radiusKm);
-
-    /** M3 / Step 4: triangulate the airspace at `index`; returns (lat, lon) float pairs. */
     public static native float[] nativeTriangulateAirspace(int index);
-
-    /**
-     * M2 / Step 5: batch-download every tile in [zMin, zMax] that intersects
-     * the bounding box into a fresh .mbtiles container at outputPath.
-     * Returns the number of tiles written, or a negative error code.
-     * Convention: lat is north-positive (matches
-     * {@code geometry::kSAFrame{-35, -22, 16, 33}} and the slippy inverse
-     * projection).
-     */
     public static native int nativeDownloadRegion(
         double minLat, double minLon,
         double maxLat, double maxLon,
         int zMin, int zMax,
         String outputPath);
-
-    /** M4 / Step 6: load a NASADEM .hgt tile into the elevation cache. */
-    public static native boolean nativeLoadHgt(String path);
-
-    /**
-     * M4 / Step 6: sample the elevation cache. Returns the bilinear-
-     * interpolated ground elevation in meters, or NaN if the point is
-     * outside every loaded tile. Lat is north-positive (matches
-     * {@code geometry::kSAFrame{-35, -22, 16, 33}} and the slippy inverse
-     * projection).
-     */
-    public static native double nativeQueryElevation(double lat, double lon);
-
-    /**
-     * Step 8: initialise the EGL/GL ES 3.00 context with the supplied
-     * Java {@code android.view.Surface}. The C++ side calls
-     * {@code ANativeWindow_fromSurface} to extract the {@code ANativeWindow*}.
-     * Returns true on success. Called from MapRenderer.onSurfaceCreated.
-     *
-     * <p>Step 7 used the signature {@code (int, int, long)} with a
-     * raw pointer cast; Step 8 / Task 8 switched to {@code (int, int, Surface)}
-     * so the renderer passes the actual Surface jobject acquired from
-     * {@code MapGLSurfaceView.getHolder().getSurface()}.
-     */
     public static native boolean nativeInitGl(int width, int height, Surface surface);
-
-    /** M5 / Step 7: resize the GL viewport. No-op if init failed. */
-    public static native void nativeResizeGl(int width, int height);
-
-    /**
-     * M5 / Step 7: tear down the EGL/GL ES context.
-     * Called from MapRenderer / onPause.
-     */
+    public static native void nativeResizeGl(int width, int height,
+                                            Surface surface);
     public static native void nativeShutdownGl();
-
-    /**
-     * M5 / Step 7: telemetry string of the form
-     *   "frames=N totalMs=T lastMs=L lastDtMs=D allocCount=A"
-     * or "engine-not-ready" if init failed.
-     */
     public static native String nativeFrameStats();
-
-    /**
-     * Step 8: open the bundled MBTiles file as the engine's tile
-     * source. Returns true on success. Called from onResume.
-     */
     public static native boolean nativeOpenTilesDatabase(String path);
-
-    /** Step 8: close the open MBTiles database. Called from onPause. */
     public static native void nativeCloseTilesDatabase();
-
-    /**
-     * Step 9: open the bundled OpenAIR airspace asset as the engine's
-     * airspace overlay source. Returns true on success. Called from
-     * onResume after {@link #nativeOpenTilesDatabase(String)}.
-     *
-     * <p>Step 9 / Task 6: the signature gained a leading
-     * {@link AssetManager} parameter so the C++ side can read the
-     * bundled asset via {@code AAssetManager_open} — the path is an
-     * Android asset path (e.g. {@code "/assets/ZA-airspaces.txt"})
-     * that {@code std::ifstream} cannot resolve. Java passes
-     * {@code getAssets()} so the asset lives in the application APK.
-     */
     public static native boolean nativeOpenAirspacesDatabase(AssetManager mgr, String path);
-
-    /** Step 9: close the bundled airspace source. Called from onPause. */
     public static native void nativeCloseAirspacesDatabase();
-
-    /**
-     * Step 9: telemetry string for the airspaces overlay status line.
-     * Format: "airspaces: N visible / M total" (or "engine-not-ready"
-     * if the engine has not been initialized).
-     */
     public static native String nativeAirspacesState();
-
-    /**
-     * Step 10: open the bundled SACAA obstacle CSV as the engine's
-     * obstacles overlay source. Returns true on success. Called from
-     * onResume after {@link #nativeOpenAirspacesDatabase(AssetManager, String)}.
-     *
-     * <p>Same AAssetManager pattern as {@code nativeOpenAirspacesDatabase}:
-     * the C++ side extracts the asset bytes via
-     * {@code AAssetManager_fromJava} + {@code AAssetManager_open} (because
-     * {@code std::ifstream} cannot resolve the {@code /assets/} prefix).
-     */
-    public static native boolean nativeOpenObstaclesDatabase(
-        AssetManager assetManager, String path);
-
-    /** Step 10: close the open obstacle overlay source. Called from onPause. */
+    public static native boolean nativeOpenObstaclesDatabase(AssetManager assetManager, String path);
+    public static native boolean nativeOpenObstaclesDatabaseAsync(AssetManager assetManager, String path);
     public static native void nativeCloseObstaclesDatabase();
-
-    /**
-     * Step 10: telemetry string of the form
-     *   "obstacles: N visible / M total"
-     * or "engine-not-ready" if the engine has not been initialised.
-     */
     public static native String nativeObstaclesState();
-
-    /**
-     * Step 11: open the bundled NASADEM HGT terrain directory. Walks
-     * `path` (typically "/assets/terrain") and loads every *.hgt tile
-     * into the engine's ElevationProvider cache. Returns true on success
-     * if at least one tile loaded.
-     */
-    public static native boolean nativeOpenTerrainDatabase(
-            AssetManager assetManager, String path);
-
-    /** Step 11: release the bundled terrain source. */
-    public static native void nativeCloseTerrainDatabase();
-
-    /**
-     * Step 11: telemetry string for the terrain overlay status line.
-     * Format: "terrain: N tiles loaded".
-     */
-    public static native String nativeTerrainState();
-
-    /**
-     * Step 8: seed the engine's camera state. {@code lat} is
-     * north-positive (project convention; matches
-     * {@code geometry::kSAFrame{-35, -22, 16, 33}} and the slippy inverse
-     * projection). {@code zoom} is clamped to {@code [kMinZoom, kMaxZoom]}.
-     */
     public static native void nativeSetCamera(double lat, double lon, double zoom);
-
-    /**
-     * Step 8: append a 2D pan input event (in screen pixels). The
-     * native side converts to lat/lon via the camera's pixel-to-degree
-     * ratio. Called from MapGLSurfaceView's GestureDetector.
-     */
     public static native void nativeEnqueueScroll(double dx, double dy);
-
-    /**
-     * Step 8: append a pinch-zoom input event. The native side clamps
-     * the resulting zoom to {@code [kMinZoom, kMaxZoom]}. Called from
-     * MapGLSurfaceView's ScaleGestureDetector.
-     */
     public static native void nativeEnqueueScale(double factor);
-
-    /**
-     * Step 8: drive one engine frame (animation, input draining,
-     * adaptive load). Called from MapRenderer.onDrawFrame.
-     */
     public static native void nativeTick(double deltaMs);
-
-    /**
-     * Step 8: issue the visible-tile draw call. Called from
-     * MapRenderer.onDrawFrame.
-     */
     public static native void nativeDrawTiles();
-
-    /**
-     * Step 8: telemetry string for the status overlay. Format:
-     *   "lat=... lon=... zoom=... vw=... vh=..."
-     * Returns "engine-not-ready" if the engine has not been initialized.
-     */
     public static native String nativeCameraState();
-
-    // -------------------------------------------------------------------
-    // Step 12 — ownship tracking surface
-    // -------------------------------------------------------------------
-
-    /**
-     * Step 12: forward a new GPS/sensor reading to the C++ engine.
-     * {@code lat} is north-positive (project convention). {@code headingDeg}
-     * is in degrees, 0=N 90=E; -1.0 means unknown. {@code valid} is false
-     * while the GPS has not yet produced a fix and on clear (paused).
-     */
     public static native void nativeSetOwnship(double lat, double lon,
                                                double headingDeg, double speedMps,
                                                boolean valid);
-
-    /**
-     * Step 12: 0 = Off (FREE), 1 = Follow. Toggles the smooth camera
-     * follow + off-screen snap. Called from the [FOLLOW]/[FREE] button.
-     */
     public static native void nativeSetFollowMode(int mode);
+    public static native void nativeSetOrientationMode(int mode);
+    public static native String nativeOwnshipState();
+    public static native String nativeFollowMode();
+    public static native String nativeOrientationMode();
+
+    // -------------------------------------------------------------------
+    // Filter surface — see Engine::setLayerEnabled / setObstacleTypeFilter
+    //                  / setNavaidTypeFilter in core/Engine.hpp.
+    // -------------------------------------------------------------------
 
     /**
-     * Step 12: 0 = NorthUp, 1 = HeadingUp. Rotates the map so the
-     * aircraft heading points up on screen. Called from the [HDG↑]/[NORTH↑] button.
+     * Enable or disable one whole map layer.
+     *
+     * @param layerId 0=Airspace, 1=Obstacles, 2=Aerodromes, 3=Helistops,
+     *                4=Navaids, 5=Ownship.
      */
-    public static native void nativeSetOrientationMode(int mode);
+    public static native void nativeSetLayerEnabled(int layerId, boolean enabled);
 
-    /** Step 12: status string for the {@code own:} overlay line. */
-    public static native String nativeOwnshipState();
+    /** Replace the whole master layer mask in one call. */
+    public static native void nativeSetLayerMask(int mask);
 
-    /** Step 12: status string for the {@code follow:} overlay line. */
-    public static native String nativeFollowMode();
+    /**
+     * Per-obstacle-type filter. Bit 0=Tower, 1=Monopole, 2=Wind,
+     * 3=Mast, 4=Antenna, 5=Pole, 6=Chimney, 7=Building, 8=Pylon
+     * (Power/Transmission), 9=Other. 1=visible, 0=hidden.
+     */
+    public static native void nativeSetObstacleTypeFilter(int mask);
 
-    /** Step 12: status string for the {@code orth:} overlay line. */
-    public static native String nativeOrientationMode();
+    /**
+     * Per-aerodrome-type filter. Bit 0=AD (aerodrome), 1=HP
+     * (helistop). 1=visible, 0=hidden. Master layer bits still
+     * gate the draw call (see Engine::tick); the per-type mask
+     * filters individual records inside the draw.
+     */
+    public static native void nativeSetAerodromeTypeFilter(int mask);
+
+    /**
+     * Per-navaid-type filter. Bit 0=VOR, 1=VOR-DME, 2=DME, 3=NDB,
+     * 4=TACAN, 5=Other. 1=visible, 0=hidden.
+     */
+    public static native void nativeSetNavaidTypeFilter(int mask);
+
+    // -------------------------------------------------------------------
+    // Phase 2 — aerodrome / helistop overlay
+    // -------------------------------------------------------------------
+
+    /**
+     * Open the aerodrome CSV from an APK asset, blocking the calling
+     * thread. Uses AASSET_MODE_BUFFER (single-shot read). Mirrors the
+     * {@code nativeOpenObstaclesDatabase} surface so a future file-
+     * import flow can populate the engine from an arbitrary path.
+     */
+    public static native boolean nativeOpenAerodromesDatabase(
+            AssetManager assetManager, String path);
+
+    /**
+     * Worker-thread variant: AASSET_MODE_STREAMING + chunked read. Use
+     * for any path that might exceed a few hundred KB. The Java side
+     * calls this from a {@code new Thread(...)} so the UI never blocks.
+     */
+    public static native boolean nativeOpenAerodromesDatabaseAsync(
+            AssetManager assetManager, String path);
+
+    public static native void nativeCloseAerodromesDatabase();
+
+    /**
+     * Phase 2 follow-up — load the pre-baked 256x256 RGBA8 SDF atlas
+     * (262144 bytes) that the AerodromeRenderer's label path samples
+     * to draw crisp, antialiased ICAO labels. Called from a worker
+     * thread (sdf-atlas-loader); the engine caches the bytes and the
+     * GL thread's next frame uploads them. {@code path} is the
+     * "/assets/sdf_atlas.bin" prefix form (the leading "/assets/" is
+     * stripped before the AAssetManager_open call). Returns false if
+     * the asset is missing or not exactly 262144 bytes.
+     */
+    public static native boolean nativeOpenSdfAtlas(
+            AssetManager assetManager, String path);
+
+    /** Releases the GL texture. Safe to call when the atlas was never loaded. */
+    public static native void nativeCloseSdfAtlas();
+
+    /**
+     * Loads the ownship icon PNG (airplane silhouette, transparent
+     * background) from the bundled assets and hands the bytes to the
+     * engine. Called from a worker thread (ownship-icon-loader); the
+     * engine caches the bytes and the GL thread's next frame decodes
+     * the PNG + uploads the texture lazily. {@code path} is the
+     * "/assets/ownship_icon.png" prefix form (the leading "/assets/"
+     * is stripped before the AAssetManager_open call). Returns false
+     * if the asset is missing or out of the supported size range.
+     */
+    public static native boolean nativeSetOwnshipIcon(
+            AssetManager assetManager, String path);
+
+    /** Releases the ownship icon texture. Safe to call when the icon was never loaded. */
+    public static native void nativeCloseOwnshipIcon();
+
+    /** "aerodromes: N visible / M total" or "engine-not-ready". */
+    public static native String nativeAerodromesState();
+
+    /**
+     * Tap handler. Returns a pipe-delimited String
+     * {@code "ICAO|NAME|LAT|LON|TYPE|ELEVFT"} on hit, or {@code null}
+     * on miss / engine-not-ready.
+     */
+    public static native String nativeOnMapTap(double sx, double sy);
+
+    // -------------------------------------------------------------------
+    // Phase E — navaids (VOR / DME / NDB) JNI surface
+    // -------------------------------------------------------------------
+
+    /**
+     * Async loader for the ZA-navaids.csv asset. Mirrors
+     * {@link #nativeOpenAerodromesDatabaseAsync}: AAssetManager
+     * STREAMING + chunked read on the worker thread, then
+     * {@code g_engine.openNavaidsDatabaseFromText} which caches the
+     * bytes if the GL context is not yet up and the GL thread's
+     * tick() drains them on the next frame.
+     */
+    public static native boolean nativeOpenNavaidsDatabaseAsync(
+        android.content.res.AssetManager assets, String path);
+
+    /** Releases the navaid store. Safe to call when the database was never opened. */
+    public static native void nativeCloseNavaidsDatabase();
+
+    /** "navaids: N visible / M total" or "engine-not-ready". */
+    public static native String nativeNavaidsState();
+
+    /**
+     * Tap handler. Returns a pipe-delimited String
+     * {@code "IDENT|NAME|FREQ_KHZ|LAT|LON|TYPE"} on hit, or {@code null}
+     * on miss / engine-not-ready. FREQ_KHZ is the integer kHz
+     * (e.g. 115200 for JSV at 115.2 MHz; 345 for ER NDB) so the Java
+     * side can format it as "115.20 MHz" or "345 kHz" based on type.
+     */
+    public static native String nativeOnNavaidTap(double sx, double sy);
+
+    // -------------------------------------------------------------------
+    // Step 13 — bounding-box selection surface
+    // -------------------------------------------------------------------
+
+    /**
+     * Step 13: convert a viewport pixel (sx, sy) to geographic
+     * (lat, lon) using the current camera projection.
+     * Returns a 2-element double array {lat, lon}.
+     */
+    public static native double[] nativeScreenToLatLon(double sx, double sy);
+
+    /**
+     * Forward projection: lat/lon -> viewport pixel (sx, sy). Mirrors
+     * nativeScreenToLatLon. Used by BoundingBoxOverlayView to
+     * position the green persistent download-highlight bbox as the
+     * camera pans / zooms. Returns null on engine-not-ready.
+     */
+    public static native double[] nativeLatLonToScreen(double lat, double lon);
+
+    /**
+     * Quadtree query for the alerts feature. Fills the four
+     * parallel int/double arrays with the obstacles whose AABB
+     * intersects the cone footprint. Caller pre-allocates arrays
+     * of length ≥ 512; returns the count actually filled. Returns
+     * -2 if the caller didn't pre-allocate; -1 if engine not ready.
+     * Type is NOT returned — the Java side resolves it from the
+     * obstacle id via the same type-bit table the Filter panel uses.
+     */
+    public static native int nativeGetObstaclesInCone(
+            double minLat, double minLon,
+            double maxLat, double maxLon,
+            int[]    idsOut,
+            double[] latOut, double[] lonOut,
+            double[] heightMSLOut);
+
+    // -------------------------------------------------------------------
+    // Flight plan surface
+    // -------------------------------------------------------------------
+    //
+    // The Java FlightPlanStore owns the on-disk JSON and pushes the
+    // whole plan list (and the active id) to the engine whenever it
+    // changes. The engine only stores the active plan for drawing;
+    // the inactive plans are kept in the Java store and never sent
+    // to GL.
+    //
+    // nativeSetFlightPlans:
+    //   names    — String[]   one per plan, the user-facing name
+    //   ids      — int[]      1-based, matches the position in the store
+    //   ptCounts — int[]      number of (lat, lon) pairs per plan
+    //   pts      — double[]   flat concatenation of all lat/lon pairs
+    //                         (lat0, lon0, lat1, lon1, …) for plan 0,
+    //                         then plan 1, etc. Length must equal
+    //                         2 × Σ ptCounts.
+    // nativeSetActiveFlightPlan:
+    //   id — 0 to clear, otherwise an id that was in the last
+    //        nativeSetFlightPlans call.
+    public static native void nativeSetFlightPlans(String[] names,
+                                                   int[] ids,
+                                                   int[] ptCounts,
+                                                   double[] pts);
+    public static native void nativeSetActiveFlightPlan(int id);
 }

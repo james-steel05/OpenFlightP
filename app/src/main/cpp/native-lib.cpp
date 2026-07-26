@@ -1,6 +1,7 @@
 // native-lib.cpp — JNI handshake + storage + parser + render-loop surface
 //                  (M1 / Step 1, M2 / Step 2, M3 / Step 3, M4 / Step 6,
-//                   M5 / Step 7, Step 8, Step 9, Step 10, Step 11)
+//                   M5 / Step 7, Step 8, Step 9, Step 10, Step 11,
+//                   Step 12, Phase 2)
 //
 // Satisfies: project_plan_scope.md §3 (Java Native Interface bridge)
 //            build_plan.md §3 Step 1 + Step 2 + Step 3 + Step 6 + Step 7 + Step 8
@@ -15,9 +16,6 @@
 //
 // M3 extends the JNI surface to expose the OpenAir + SACAA obstacle
 // parsers and the Quadtree spatial query.
-//
-// M4 extends the JNI surface to expose the ElevationProvider
-// (NASADEM .hgt tile cache + bilinear query).
 //
 // M5 extends the JNI surface to expose the Engine render-loop façade
 // (initGl / resize / draw / shutdown / frameStats).
@@ -51,13 +49,21 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <cerrno>
 
 #include "core/Engine.hpp"
 #include "core/OwnshipTracker.hpp"
 #include "geo/OwnshipStore.hpp"
+#include "geo/FlightPlan.hpp"
 #include "geometry/Quadtree.hpp"
 #include "geometry/Tessellator.hpp"
-#include "terrain/ElevationProvider.hpp"
+#include "parser/AerodromeParser.hpp"
+#include "parser/AerodromeTypes.hpp"
 #include "parser/AirspaceTypes.hpp"
 #include "parser/ObstacleParser.hpp"
 #include "parser/ObstacleTypes.hpp"
@@ -100,9 +106,6 @@ aviation::storage::CacheManager    g_cacheManager;
 // Process-wide parsed data (M3).
 std::vector<aviation::parser::Airspace> g_airspaces;
 aviation::geometry::Quadtree            g_obstacleTree;
-
-// Process-wide terrain cache (M4 / Step 6).
-aviation::terrain::ElevationProvider    g_elevation;
 
 // Process-wide engine façade (M5 / Step 7). Lives for the lifetime of
 // the library; the render-loop JNI methods drive `g_engine` per frame.
@@ -369,37 +372,6 @@ Java_com_openflightp_MainActivity_nativeDownloadRegion(
                               static_cast<int>(zMax),
                               path);
     return static_cast<jint>(n);
-}
-
-// ---------------------------------------------------------------------------
-// M4 — Terrain awareness surface (Step 6)
-// ---------------------------------------------------------------------------
-
-// Load a NASADEM .hgt tile from disk and add it to the in-memory
-// elevation cache. Returns JNI_TRUE on success. The cache is bounded
-// at kMaxHgtTiles (oldest tile evicted FIFO when the cap is hit).
-JNIEXPORT jboolean JNICALL
-Java_com_openflightp_MainActivity_nativeLoadHgt(JNIEnv* env, jclass,
-                                                jstring path) {
-    if (path == nullptr) return JNI_FALSE;
-    const char* cpath = env->GetStringUTFChars(path, nullptr);
-    if (cpath == nullptr) return JNI_FALSE;
-    const std::string p(cpath);
-    env->ReleaseStringUTFChars(path, cpath);
-    return g_elevation.load(p) ? JNI_TRUE : JNI_FALSE;
-}
-
-// Sample the elevation cache at (lat, lon) in the project convention
-// (north-positive latitude, East-positive longitude; matches
-// `geometry::kSAFrame{-35, -22, 16, 33}` and the slippy inverse
-// projection). Returns the bilinear-interpolated ground elevation in
-// meters, or NaN if the point falls outside every loaded tile, or
-// all four surrounding samples are voids.
-JNIEXPORT jdouble JNICALL
-Java_com_openflightp_MainActivity_nativeQueryElevation(JNIEnv*, jclass,
-                                                       jdouble lat, jdouble lon) {
-    return g_elevation.queryElevation(static_cast<double>(lat),
-                                      static_cast<double>(lon));
 }
 
 // ---------------------------------------------------------------------------
@@ -853,119 +825,359 @@ Java_com_openflightp_MainActivity_nativeObstaclesState(JNIEnv* env, jclass) {
 }
 
 // ---------------------------------------------------------------------------
-// Step 11 — terrain overlay JNI surface
+// Phase 2 — aerodrome / helistop overlay JNI surface
 // ---------------------------------------------------------------------------
 //
-// The bundled NASADEM HGT tiles live inside the APK at
-// `assets/terrain/*.hgt`. AAssetManager_openDir enumerates them;
-// AAssetManager_open + AAsset_read extracts the bytes for each tile.
-// Each tile is exactly kHgtFileBytes (2,884,802 bytes); we hand the
-// bytes straight to Engine::openTerrainDatabaseFromText — no temp
-// files. The bundled-APK path mirrors nativeOpenObstaclesDatabase
-// byte-for-byte.
+// The bundled ZA-aerodromes.csv lives in the APK at
+// `assets/ZA-aerodromes.csv`. Generated once by app/scripts/ofmx_to_csv.py
+// from the OPMX snapshot. ~460 rows; the file is small enough to use
+// AASSET_MODE_BUFFER without the unaligned-hang issue that affects the
+// 10.6 MB obstacle CSV (see android-aasset-unaligned-hang memory).
+//
+// The nativeOnMapTap method is the JNI half of the tap-to-inspect
+// feature. It forwards (sx, sy) to Engine::nearestAerodrome, which
+// takes the camera mutex, does the Quadtree walk under the lock, and
+// returns the closest facility within 40 px. The result is formatted
+// as a pipe-delimited string the Java side can split.
 
-// Walk the bundled terrain directory and load every *.hgt entry into
-// the engine's ElevationProvider cache. Returns JNI_TRUE if at least
-// one tile loaded successfully (the bundle may be partially missing
-// if the NASA NASADEM endpoint was unavailable at bundling time).
 JNIEXPORT jboolean JNICALL
-Java_com_openflightp_MainActivity_nativeOpenTerrainDatabase(
-    JNIEnv* env, jclass, jobject assetManager, jstring pathPrefix) {
-    if (assetManager == nullptr || pathPrefix == nullptr) return JNI_FALSE;
+Java_com_openflightp_MainActivity_nativeOpenAerodromesDatabase(
+    JNIEnv* env, jclass, jobject assetManager, jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
     AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
     if (mgr == nullptr) return JNI_FALSE;
-    const char* utf = env->GetStringUTFChars(pathPrefix, nullptr);
+    const char* utf = env->GetStringUTFChars(path, nullptr);
     if (utf == nullptr) return JNI_FALSE;
-    // Copy the path then release the JNI string before doing any
-    // additional work that might call back into the JVM (avoids the
-    // "pending exception" footgun).
     std::string assetPath(utf);
-    env->ReleaseStringUTFChars(pathPrefix, utf);
-    // Strip the Android "/assets/" prefix to get the AAsset-relative
-    // directory (e.g. "/assets/terrain" -> "terrain").
-    std::string dir = assetPath;
+    env->ReleaseStringUTFChars(path, utf);
+    std::string name = assetPath;
     static const std::string kPrefix = "/assets/";
-    if (dir.compare(0, kPrefix.size(), kPrefix) == 0) {
-        dir = dir.substr(kPrefix.size());
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
     }
-    AAssetDir* aDir = AAssetManager_openDir(mgr, dir.c_str());
-    if (aDir == nullptr) {
+    // The aerodrome CSV is ~30 KB; AASSET_MODE_BUFFER is safe here
+    // (no alignment issues at this size).
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_BUFFER);
+    if (asset == nullptr) {
         __android_log_print(ANDROID_LOG_WARN, kLogTag,
-                            "nativeOpenTerrainDatabase: AAssetManager_openDir(%s) failed",
-                            dir.c_str());
+                            "nativeOpenAerodromesDatabase: AAssetManager_open(%s) failed",
+                            name.c_str());
         return JNI_FALSE;
     }
-    std::size_t loaded = 0;
-    std::size_t skipped = 0;
-    const char* entry = AAssetDir_getNextFileName(aDir);
-    while (entry != nullptr) {
-        const std::size_t nameLen = std::strlen(entry);
-        const bool isHgt = nameLen >= 4 &&
-                           std::strcmp(entry + nameLen - 4, ".hgt") == 0;
-        if (isHgt) {
-            // The asset path must include the directory prefix for
-            // AAssetManager_open. dir + "/" + entry.
-            const std::string assetName = dir + "/" + entry;
-            AAsset* asset = AAssetManager_open(mgr, assetName.c_str(),
-                                               AASSET_MODE_BUFFER);
-            if (asset != nullptr) {
-                const off_t size = AAsset_getLength(asset);
-                if (size > 0 &&
-                    static_cast<std::size_t>(size) ==
-                        aviation::terrain::kHgtFileBytes) {
-                    std::string text(static_cast<std::size_t>(size), '\0');
-                    const int got = AAsset_read(asset, text.data(),
-                                                static_cast<std::size_t>(size));
-                    if (got > 0 && static_cast<off_t>(got) == size) {
-                        // Pass the basename (no directory prefix) so
-                        // HgtParser::parseBytes can recover the tile
-                        // origin via the NASADEM filename convention.
-                        const std::string basename(entry);
-                        if (g_engine.openTerrainDatabaseFromText(text, basename)) {
-                            ++loaded;
-                        } else {
-                            ++skipped;
-                        }
-                    } else {
-                        ++skipped;
-                    }
-                } else {
-                    ++skipped;
-                }
-                AAsset_close(asset);
-            } else {
-                ++skipped;
-            }
-        }
-        entry = AAssetDir_getNextFileName(aDir);
+    const off_t size = AAsset_getLength(asset);
+    if (size <= 0) {
+        AAsset_close(asset);
+        return JNI_FALSE;
     }
-    AAssetDir_close(aDir);
-    __android_log_print(ANDROID_LOG_INFO, kLogTag,
-                        "nativeOpenTerrainDatabase: loaded %zu / skipped %zu",
-                        loaded, skipped);
-    return loaded > 0 ? JNI_TRUE : JNI_FALSE;
+    std::string text;
+    text.resize(static_cast<std::size_t>(size));
+    const int got = AAsset_read(asset, text.data(), static_cast<std::size_t>(size));
+    AAsset_close(asset);
+    if (got < 0 || static_cast<off_t>(got) != size) return JNI_FALSE;
+    return g_engine.openAerodromesDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
 }
 
-// Close the bundled terrain source and tear down its cache. Safe to
-// call when the asset was never opened. Called from onPause before
-// nativeCloseObstaclesDatabase.
+// Async variant — same AASSET_MODE_STREAMING-for-safety pattern as
+// the obstacle async loader. The Java worker thread calls this from
+// onResume.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenAerodromesDatabaseAsync(
+    JNIEnv* env, jclass, jobject assetManager, jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    std::string name = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
+    }
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) return JNI_FALSE;
+    const off_t size = AAsset_getLength(asset);
+    if (size <= 0) { AAsset_close(asset); return JNI_FALSE; }
+    std::string text;
+    text.resize(static_cast<std::size_t>(size));
+    std::size_t off = 0;
+    while (off < static_cast<std::size_t>(size)) {
+        const int r = AAsset_read(asset, text.data() + off,
+                                  static_cast<std::size_t>(size) - off);
+        if (r <= 0) break;
+        off += static_cast<std::size_t>(r);
+    }
+    AAsset_close(asset);
+    if (off != static_cast<std::size_t>(size)) return JNI_FALSE;
+    return g_engine.openAerodromesDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
-Java_com_openflightp_MainActivity_nativeCloseTerrainDatabase(JNIEnv*, jclass) {
-    g_engine.closeTerrainDatabase();
+Java_com_openflightp_MainActivity_nativeCloseAerodromesDatabase(JNIEnv*, jclass) {
+    g_engine.closeAerodromesDatabase();
 }
 
-// Telemetry string for the terrain overlay status line. Format:
-//   "terrain: N tiles loaded"
-// Returns "engine-not-ready" if the engine has not been initialised.
+// Phase 2 follow-up — SDF atlas loader. The 256x256 RGBA8 binary is
+// exactly 262144 bytes (4-byte aligned, so AASSET_MODE_BUFFER is
+// safe per the AAsset-unaligned-hang memory; we use STREAMING
+// anyway for consistency with the async obstacle/aerodrome loaders
+// and to keep the read path uniform across all asset sizes).
+//
+// Called from a Java worker thread (sdf-atlas-loader), so the EGL
+// context may not be current here. The engine caches the bytes in
+// pendingSdfAtlas_ and the GL thread's tick() drains them into
+// sdfAtlas_.setData() on the next frame. The actual glTexImage2D
+// upload happens lazily inside AerodromeRenderer::drawLabels().
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenSdfAtlas(
+    JNIEnv* env, jclass, jobject assetManager, jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    std::string name = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
+    }
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenSdfAtlas: AAssetManager_open(%s) failed",
+                            name.c_str());
+        return JNI_FALSE;
+    }
+    const off_t size = AAsset_getLength(asset);
+    // The asset must be EXACTLY 262144 bytes (256x256 RGBA8). Any
+    // other size is a hard error — silently accepting the wrong
+    // size would mean a truncated or padded atlas and the GL
+    // texture upload would be a no-op or a corrupt image.
+    constexpr off_t kSdfAtlasBytesExpected = 262144;
+    if (size != kSdfAtlasBytesExpected) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeOpenSdfAtlas: %s size=%ld (expected %ld)",
+                            name.c_str(), static_cast<long>(size),
+                            static_cast<long>(kSdfAtlasBytesExpected));
+        AAsset_close(asset);
+        return JNI_FALSE;
+    }
+    std::string bytes;
+    bytes.resize(static_cast<std::size_t>(size));
+    std::size_t off = 0;
+    while (off < static_cast<std::size_t>(size)) {
+        const int r = AAsset_read(asset, bytes.data() + off,
+                                  static_cast<std::size_t>(size) - off);
+        if (r <= 0) break;
+        off += static_cast<std::size_t>(r);
+    }
+    AAsset_close(asset);
+    if (off != static_cast<std::size_t>(size)) return JNI_FALSE;
+    return g_engine.openSdfAtlasFromBytes(bytes) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeCloseSdfAtlas(JNIEnv*, jclass) {
+    g_engine.closeSdfAtlas();
+}
+
+// Step 12 (resumed) — ownship icon PNG loader.
+//
+// Loads the airplane icon PNG from the APK assets via AAssetManager
+// and hands the raw bytes to g_engine.openOwnshipIconFromBytes().
+// The engine decodes the PNG + uploads the GL texture on the next
+// tick() / first drawFrame(). The AAsset read uses STREAMING mode +
+// chunked loop (per the android-aasset-unaligned-hang memory) to
+// avoid the buffer-mode single-shot hang on assets whose APK-stored
+// size isn't 4-byte aligned.
+//
+// We cap the asset size defensively at 256 KB — the icon should
+// be < 30 KB. Larger assets are rejected to avoid unbounded memory
+// growth on a bad asset.
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeSetOwnshipIcon(
+    JNIEnv* env, jclass, jobject assetManager, jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    std::string name = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
+    }
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeSetOwnshipIcon: AAssetManager_open(%s) failed",
+                            name.c_str());
+        return JNI_FALSE;
+    }
+    const off_t size = AAsset_getLength(asset);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeSetOwnshipIcon: %s opened, size=%ld",
+                        name.c_str(), static_cast<long>(size));
+    // Defensive cap — icon is < 30 KB; anything bigger is a misuse.
+    constexpr off_t kOwnshipIconBytesMax = 256 * 1024;
+    if (size <= 0 || size > kOwnshipIconBytesMax) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeSetOwnshipIcon: %s size=%ld (out of range)",
+                            name.c_str(), static_cast<long>(size));
+        AAsset_close(asset);
+        return JNI_FALSE;
+    }
+    std::string bytes;
+    bytes.resize(static_cast<std::size_t>(size));
+    std::size_t off = 0;
+    while (off < static_cast<std::size_t>(size)) {
+        const int r = AAsset_read(asset, bytes.data() + off,
+                                  static_cast<std::size_t>(size) - off);
+        if (r <= 0) break;
+        off += static_cast<std::size_t>(r);
+    }
+    AAsset_close(asset);
+    if (off != static_cast<std::size_t>(size)) {
+        __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                            "nativeSetOwnshipIcon: short read, got %zu of %zu",
+                            off, static_cast<std::size_t>(size));
+        return JNI_FALSE;
+    }
+    const bool ok = g_engine.openOwnshipIconFromBytes(bytes);
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "nativeSetOwnshipIcon: hand-off %s",
+                        ok ? "OK" : "FAILED");
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeCloseOwnshipIcon(JNIEnv*, jclass) {
+    g_engine.closeOwnshipIcon();
+}
+
 JNIEXPORT jstring JNICALL
-Java_com_openflightp_MainActivity_nativeTerrainState(JNIEnv* env, jclass) {
+Java_com_openflightp_MainActivity_nativeAerodromesState(JNIEnv* env, jclass) {
     if (!g_engine.isGlReady()) {
         return env->NewStringUTF("engine-not-ready");
     }
-    const auto s = g_engine.terrainState();
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "terrain: %u tiles loaded",
-                  static_cast<unsigned>(s.loadedTiles));
+    const auto s = g_engine.aerodromesState();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf),
+                  "aerodromes: %u visible / %u total",
+                  static_cast<unsigned>(s.visible),
+                  static_cast<unsigned>(s.total));
+    return env->NewStringUTF(buf);
+}
+
+// Tap-to-inspect. Returns a pipe-delimited jstring on hit:
+//   "ICAO|NAME|LAT|LON|TYPE|ELEVFT"
+// Returns nullptr on miss. Pipe is the project's preferred delimiter
+// for structured JNI returns — see nativeCameraState et al. for
+// the analogous jdoubleArray pattern (this method returns a string
+// because the data is a mix of numerics and text; the jdoubleArray
+// form would require an additional String round-trip for the ICAO
+// + name + type on the Java side).
+//
+// Format choice: 6 fields, fixed order. Java side splits with
+// `String.split("\\|")` and writes to 4 TextViews (name, ICAO,
+// coords, meta).
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeOnMapTap(JNIEnv* env, jclass,
+                                                 jdouble sx, jdouble sy) {
+    aviation::core::Engine::NearestAerodromeResult r;
+    if (!g_engine.nearestAerodrome(static_cast<double>(sx),
+                                   static_cast<double>(sy), r)) {
+        return nullptr;
+    }
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "%s|%s|%.4f|%.4f|%s|%d",
+                  r.icao, r.name, r.latDD, r.lonDD, r.type, r.elevFt);
+    return env->NewStringUTF(buf);
+}
+
+// ---------------------------------------------------------------------------
+// Phase E — navaids (VOR / DME / NDB) JNI surface
+// ---------------------------------------------------------------------------
+//
+// Mirrors the aerodrome JNI surface above. The ZA-navaids.csv asset
+// is small (~3 KB) but the STREAMING + chunked read pattern is the
+// project's safer default and keeps the read path uniform across all
+// assets (per the AAsset-unaligned-hang memory).
+
+JNIEXPORT jboolean JNICALL
+Java_com_openflightp_MainActivity_nativeOpenNavaidsDatabaseAsync(
+    JNIEnv* env, jclass, jobject assetManager, jstring path) {
+    if (assetManager == nullptr || path == nullptr) return JNI_FALSE;
+    AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
+    if (mgr == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    std::string assetPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    std::string name = assetPath;
+    static const std::string kPrefix = "/assets/";
+    if (name.compare(0, kPrefix.size(), kPrefix) == 0) {
+        name = name.substr(kPrefix.size());
+    }
+    AAsset* asset = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_STREAMING);
+    if (asset == nullptr) return JNI_FALSE;
+    const off_t size = AAsset_getLength(asset);
+    if (size <= 0) { AAsset_close(asset); return JNI_FALSE; }
+    std::string text;
+    text.resize(static_cast<std::size_t>(size));
+    std::size_t off = 0;
+    while (off < static_cast<std::size_t>(size)) {
+        const int r = AAsset_read(asset, text.data() + off,
+                                  static_cast<std::size_t>(size) - off);
+        if (r <= 0) break;
+        off += static_cast<std::size_t>(r);
+    }
+    AAsset_close(asset);
+    if (off != static_cast<std::size_t>(size)) return JNI_FALSE;
+    return g_engine.openNavaidsDatabaseFromText(text) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeCloseNavaidsDatabase(JNIEnv*, jclass) {
+    g_engine.closeNavaidsDatabase();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeNavaidsState(JNIEnv* env, jclass) {
+    if (!g_engine.isGlReady()) {
+        return env->NewStringUTF("engine-not-ready");
+    }
+    const auto s = g_engine.navaidsState();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf),
+                  "navaids: %u visible / %u total",
+                  static_cast<unsigned>(s.visible),
+                  static_cast<unsigned>(s.total));
+    return env->NewStringUTF(buf);
+}
+
+// Tap-to-inspect for the navaid layer. Returns a pipe-delimited
+// jstring on hit:
+//   "IDENT|NAME|FREQ_KHZ|LAT|LON|TYPE"
+// Returns nullptr on miss. FREQ_KHZ is the integer kHz (e.g. 115200
+// for JSV at 115.2 MHz) so the Java side can format it as
+// "115.20 MHz" for VOR/DME or "345 kHz" for NDB depending on type.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeOnNavaidTap(JNIEnv* env, jclass,
+                                                    jdouble sx, jdouble sy) {
+    aviation::core::Engine::NearestNavaidResult r;
+    if (!g_engine.nearestNavaid(static_cast<double>(sx),
+                                static_cast<double>(sy), r)) {
+        return nullptr;
+    }
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "%s|%s|%d|%.4f|%.4f|%s",
+                  r.ident, r.name, r.frequency, r.latDD, r.lonDD, r.type);
     return env->NewStringUTF(buf);
 }
 
@@ -976,8 +1188,8 @@ Java_com_openflightp_MainActivity_nativeTerrainState(JNIEnv* env, jclass) {
 // Pushes the latest GPS + compass reading from `LocationProvider.java`
 // into the engine, and exposes the two toggles (follow mode +
 // orientation mode) plus three telemetry getters used by the status
-// overlay. The string getters mirror the `nativeTerrainState` pattern:
-// fixed-size `char buf[160]` formatted with `snprintf`.
+// overlay. The string getters follow a fixed-size `char buf[160]`
+// formatted with `snprintf` pattern.
 
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeSetOwnship(JNIEnv*, jclass,
@@ -1004,6 +1216,136 @@ Java_com_openflightp_MainActivity_nativeSetOrientationMode(JNIEnv*, jclass, jint
     g_engine.setOrientationMode(mode == 0
         ? aviation::core::OrientationMode::NorthUp
         : aviation::core::OrientationMode::HeadingUp);
+}
+
+// ---------------------------------------------------------------------
+// Filter surface — JNI bridge for FilterSidePanel
+// ---------------------------------------------------------------------
+//
+// The Java Filter panel drives the engine's layer / per-type masks
+// through these four entry points. layerId maps to Engine::LayerId
+// (Airspace=0, Obstacles=1, Aerodromes=2, Helistops=3, Navaids=4,
+// Ownship=5). obstacleTypeMask and navaidTypeMask use
+// the same bit layout as the Java Filter panel — see
+// FilterSidePanel.java for the constant definitions.
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetLayerEnabled(JNIEnv*, jclass,
+                                                        jint layerId,
+                                                        jboolean enabled) {
+    using LayerId = aviation::core::Engine::LayerId;
+    if (layerId < 0 || layerId >= static_cast<jint>(LayerId::Count)) return;
+    g_engine.setLayerEnabled(static_cast<LayerId>(layerId),
+                              enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetLayerMask(JNIEnv*, jclass,
+                                                     jint mask) {
+    g_engine.setLayerMask(static_cast<std::uint32_t>(mask));
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetObstacleTypeFilter(JNIEnv*, jclass,
+                                                              jint mask) {
+    g_engine.setObstacleTypeFilter(static_cast<std::uint32_t>(mask));
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetAerodromeTypeFilter(JNIEnv*, jclass,
+                                                               jint mask) {
+    g_engine.setAerodromeTypeFilter(static_cast<std::uint32_t>(mask));
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetNavaidTypeFilter(JNIEnv*, jclass,
+                                                            jint mask) {
+    g_engine.setNavaidTypeFilter(static_cast<std::uint32_t>(mask));
+}
+
+// Flight plan surface — Java owns the JSON storage and pushes the
+// full plan list (a flat int/float array) down on every change.
+// Layout per plan:
+//   name: jstring (length-prefixed UTF-8; the helper does the read)
+//   id:   jint (1-based; 0 is reserved for "no plan")
+//   npts: jint (number of points)
+//   pts:  npts * 2 jdoubles (latDD, lonDD, latDD, lonDD, ...)
+// Three flat arrays are passed in parallel — names, ids, ptCounts,
+// plus a single jdoubleArray that holds the lat/lon pairs for ALL
+// plans concatenated. The split keeps the call count low without
+// baking the JSON into the engine.
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetFlightPlans(JNIEnv* env, jclass,
+                                                       jobjectArray names,
+                                                       jintArray ids,
+                                                       jintArray ptCounts,
+                                                       jdoubleArray ptsFlat) {
+    if (names == nullptr || ids == nullptr
+        || ptCounts == nullptr || ptsFlat == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, "FlightPlanJNI",
+            "setFlightPlans: null array");
+        return;
+    }
+    const jsize planCount = env->GetArrayLength(names);
+    if (planCount != env->GetArrayLength(ids)
+        || planCount != env->GetArrayLength(ptCounts)) return;
+    jint* idsArr     = env->GetIntArrayElements(ids, nullptr);
+    jint* countsArr  = env->GetIntArrayElements(ptCounts, nullptr);
+    jdouble* ptsArr  = env->GetDoubleArrayElements(ptsFlat, nullptr);
+    if (idsArr == nullptr || countsArr == nullptr || ptsArr == nullptr) {
+        if (idsArr)    env->ReleaseIntArrayElements(ids, idsArr, JNI_ABORT);
+        if (countsArr) env->ReleaseIntArrayElements(ptCounts, countsArr, JNI_ABORT);
+        if (ptsArr)    env->ReleaseDoubleArrayElements(ptsFlat, ptsArr, JNI_ABORT);
+        return;
+    }
+    std::vector<aviation::geo::FlightPlan> plans;
+    plans.reserve(static_cast<std::size_t>(planCount));
+    std::size_t cursor = 0;
+    const jsize ptsTotal = env->GetArrayLength(ptsFlat);
+    for (jsize i = 0; i < planCount; ++i) {
+        aviation::geo::FlightPlan p{};
+        p.id = static_cast<std::uint32_t>(idsArr[i]);
+        const jstring jname = static_cast<jstring>(env->GetObjectArrayElement(names, i));
+        if (jname != nullptr) {
+            const char* cname = env->GetStringUTFChars(jname, nullptr);
+            if (cname != nullptr) {
+                p.name = cname;
+                env->ReleaseStringUTFChars(jname, cname);
+            }
+            env->DeleteLocalRef(jname);
+        }
+        const jint npts = countsArr[i];
+        if (npts < 0 || npts > static_cast<jint>(aviation::geo::kMaxPointsPerPlan)) {
+            continue;
+        }
+        const std::size_t need = static_cast<std::size_t>(npts) * 2u;
+        if (cursor + need > static_cast<std::size_t>(ptsTotal)) {
+            break; // truncated; skip the rest
+        }
+        p.points.reserve(static_cast<std::size_t>(npts));
+        for (jint k = 0; k < npts; ++k) {
+            aviation::geo::FlightPlanPoint pt{};
+            pt.latDD = ptsArr[cursor + static_cast<std::size_t>(k) * 2u];
+            pt.lonDD = ptsArr[cursor + static_cast<std::size_t>(k) * 2u + 1u];
+            p.points.push_back(pt);
+        }
+        cursor += need;
+        plans.push_back(std::move(p));
+    }
+    env->ReleaseIntArrayElements(ids, idsArr, JNI_ABORT);
+    env->ReleaseIntArrayElements(ptCounts, countsArr, JNI_ABORT);
+    env->ReleaseDoubleArrayElements(ptsFlat, ptsArr, JNI_ABORT);
+    __android_log_print(ANDROID_LOG_INFO, "FlightPlanJNI",
+        "setFlightPlans: %d plan(s) pushed to engine", planCount);
+    g_engine.setFlightPlans(plans);
+}
+
+JNIEXPORT void JNICALL
+Java_com_openflightp_MainActivity_nativeSetActiveFlightPlan(JNIEnv*, jclass,
+                                                            jint id) {
+    __android_log_print(ANDROID_LOG_INFO, "FlightPlanJNI",
+        "setActiveFlightPlan: id=%d", id);
+    g_engine.setActiveFlightPlan(static_cast<std::uint32_t>(id));
 }
 
 // Telemetry string for the ownship status line. Format:
@@ -1059,6 +1401,65 @@ Java_com_openflightp_MainActivity_nativeScreenToLatLon(JNIEnv* env, jclass,
     jdouble tmp[2] = {lat, lon};
     env->SetDoubleArrayRegion(arr, 0, 2, tmp);
     return arr;
+}
+
+// Forward projection: lat/lon -> viewport pixel. Mirrors
+// nativeScreenToLatLon above; used by the Java
+// BoundingBoxOverlayView to position the green persistent
+// download-highlight bbox as the camera pans / zooms.
+JNIEXPORT jdoubleArray JNICALL
+Java_com_openflightp_MainActivity_nativeLatLonToScreen(JNIEnv* env, jclass,
+                                                      jdouble lat, jdouble lon) {
+    double sx = 0.0, sy = 0.0;
+    g_engine.latLonToScreen(static_cast<double>(lat),
+                            static_cast<double>(lon),
+                            sx, sy);
+    jdoubleArray arr = env->NewDoubleArray(2);
+    if (arr == nullptr) return nullptr;
+    jdouble tmp[2] = {sx, sy};
+    env->SetDoubleArrayRegion(arr, 0, 2, tmp);
+    return arr;
+}
+
+// Quadtree query for the alerts feature. Fills the four parallel
+// Java arrays with every obstacle whose AABB intersects the cone
+// AABB. Returns the count actually written. Cap is the engine's
+// kMaxVisibleObstacles (512) — the caller must pre-allocate arrays
+// of that length. Out-of-bounds entries beyond `count` are
+// undefined. Returns -2 if the caller didn't pre-allocate enough.
+// Type is NOT returned — the Java side resolves it from the id via
+// the same per-type bit table the Filter panel uses.
+JNIEXPORT jint JNICALL
+Java_com_openflightp_MainActivity_nativeGetObstaclesInCone(
+    JNIEnv* env, jclass,
+    jdouble minLat, jdouble minLon,
+    jdouble maxLat, jdouble maxLon,
+    jintArray    idsOut,
+    jdoubleArray latOut, jdoubleArray lonOut,
+    jdoubleArray heightMSLOut) {
+    std::vector<aviation::geo::ObstacleInfo> hits;
+    const std::size_t n = g_engine.obstaclesInBbox(
+        static_cast<double>(minLat), static_cast<double>(maxLat),
+        static_cast<double>(minLon), static_cast<double>(maxLon),
+        hits);
+    if (n == 0) return 0;
+    const jsize cap = env->GetArrayLength(idsOut);
+    const jsize want = static_cast<jsize>(n);
+    if (want > cap) return -2;       // caller didn't pre-allocate 512
+    std::vector<jint>    jids(n);
+    std::vector<jdouble> jlat(n), jlon(n), jh(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& o = hits[i];
+        jids[i] = static_cast<jint>(o.id);
+        jlat[i] = o.latDD;
+        jlon[i] = o.lonDD;
+        jh[i]   = o.heightMSLFt;
+    }
+    env->SetIntArrayRegion(idsOut,      0, want, jids.data());
+    env->SetDoubleArrayRegion(latOut,    0, want, jlat.data());
+    env->SetDoubleArrayRegion(lonOut,    0, want, jlon.data());
+    env->SetDoubleArrayRegion(heightMSLOut, 0, want, jh.data());
+    return static_cast<jint>(want);
 }
 
 } // extern "C"
