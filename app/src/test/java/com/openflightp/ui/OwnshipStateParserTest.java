@@ -52,53 +52,29 @@ public class OwnshipStateParserTest {
      *  Kept here as a copy because the original is a private
      *  method on a class that depends on Android Context. If
      *  the format changes, both must be updated in lock-step
-     *  — the test will fail loudly. The shipped parser splits
-     *  on whitespace and assumes no space after the leading
-     *  colon; the C++ format actually emits a space after the
-     *  colon, so this test parser detects that case and
-     *  stitches the lat/lon back together from parts[1] and
-     *  parts[2] before extracting heading from parts[3]. */
+     *  — the test will fail loudly. The C++ format emits a
+     *  SPACE after the leading colon (so parts[0] is just
+     *  {@code "ownship:"} and the lat/lon are split across
+     *  parts[1]/parts[2] on a whitespace split). This parser
+     *  strips the "ownship:" prefix including the optional
+     *  trailing whitespace, then the original whitespace-
+     *  split logic applies. */
     static AlertStackView.OwnshipStateLite parse(String s) {
         if (s == null) return null;
         try {
-            final String[] parts = s.split("\\s+");
-            if (parts.length < 3) return null;
-            // The shipped parser assumes no space after the
-            // colon (parts[0] = "ownship:lat,lon"). The C++
-            // format actually emits a space, so parts[0] is
-            // just "ownship:" and the coords are split across
-            // parts[1] (lat,) and parts[2] (lon). Stitch them
-            // back together so the same downstream code works
-            // for both shapes.
-            final String first = parts[0];
-            final int colon = first.indexOf(':');
-            if (colon < 0) return null;
-            final String coords = first.substring(colon + 1);
-            if (coords.indexOf(',') < 0) {
-                // Space after the colon: pull lat from parts[1],
-                // lon from parts[2], heading from parts[3].
-                if (parts.length < 5) return null;
-                final String latPart = parts[1];
-                final int c = latPart.indexOf(',');
-                if (c < 0) return null;
-                final double lat = Double.parseDouble(
-                    latPart.substring(0, c).trim());
-                final double lon = Double.parseDouble(parts[2].trim());
-                final String hdStr = parts[3];
-                final int eq = hdStr.indexOf('=');
-                if (eq < 0) return null;
-                final int degIdx = hdStr.indexOf('°');
-                if (degIdx < 0) return null;
-                final double heading = Double.parseDouble(
-                    hdStr.substring(eq + 1, degIdx).trim());
-                return new AlertStackView.OwnshipStateLite(
-                    lat, lon, /* altitude */ 0.0, heading,
-                    System.currentTimeMillis());
-            }
+            int start = s.indexOf(':');
+            if (start < 0) return null;
+            start++;
+            while (start < s.length() && s.charAt(start) <= ' ') start++;
+            final String body = s.substring(start);
+            final String[] parts = body.split("\\s+");
+            if (parts.length < 4) return null;
+            final String coords = parts[0];
             final int comma = coords.indexOf(',');
+            if (comma < 0) return null;
             final double lat = Double.parseDouble(coords.substring(0, comma).trim());
-            final double lon = Double.parseDouble(coords.substring(comma + 1).trim());
-            final String hdStr = parts[1];
+            final double lon = Double.parseDouble(parts[1].trim());
+            final String hdStr = parts[2];
             final int eq = hdStr.indexOf('=');
             if (eq < 0) return null;
             final int degIdx = hdStr.indexOf('°');

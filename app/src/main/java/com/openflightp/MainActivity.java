@@ -1087,31 +1087,46 @@ public class MainActivity extends AppCompatActivity {
      * shape (GPS not yet available). Format:
      * {@code "ownship: LL.LLLL, LLL.LLLL  hd=DDD.D°  sp=DDDD.Dm/s"}.
      *
-     * <p>The string is split on whitespace and '='. The leading
-     * "ownship:" prefix carries the lat/lon with a comma
-     * separator (no space after the colon). Heading ends at
-     * the degree sign. Speed is parsed-but-discarded: the cone
-     * overlay only needs heading, and the stack view's
-     * {@code bearingDeg} is the obstacle's bearing offset from
-     * the ownship heading, not the ground speed.
+     * <p>The C++ format emits a SPACE after the leading colon
+     * (so parts[0] is just {@code "ownship:"} and the lat/lon
+     * are split across parts[1]/parts[2] on a whitespace
+     * split). Strip the "ownship:" prefix including the
+     * optional trailing whitespace, then the original
+     * whitespace-split logic applies. Speed is parsed-but-
+     * discarded: the cone overlay only needs heading, and
+     * the stack view's {@code bearingDeg} is the obstacle's
+     * bearing offset from the ownship heading, not the
+     * ground speed.
      */
     private AlertStackView.OwnshipStateLite parseOwnshipState(String s) {
         if (s == null) return null;
         try {
-            final String[] parts = s.split("\\s+");
-            // parts[0] = "ownship:LL.LLLL,LLL.LLLL"  (no space after colon)
-            // parts[1] = "hd=DDD.D°"
-            // parts[2] = "sp=DDDD.Dm/s"
-            if (parts.length < 3) return null;
-            final String first = parts[0];
-            final int colon = first.indexOf(':');
-            if (colon < 0) return null;
-            final String coords = first.substring(colon + 1);
+            // Strip "ownship:" + any whitespace so the coords
+            // end up in parts[0] like the original split-on-"\s+"
+            // parser assumed. The C++ format is "ownship: %.4f,..."
+            // (space after colon), so we must consume that space
+            // or the lat gets a leading whitespace that throws
+            // the parse off-by-one.
+            int start = s.indexOf(':');
+            if (start < 0) return null;
+            start++;
+            while (start < s.length() && s.charAt(start) <= ' ') start++;
+            final String body = s.substring(start);
+            final String[] parts = body.split("\\s+");
+            // parts[0] = "lat,"   (trailing comma; the lon is in
+            //                      parts[1] because the C++ format
+            //                      has a SPACE between "lat," and
+            //                      "lon" — i.e. "%.4f, %.4f")
+            // parts[1] = "lon"
+            // parts[2] = "hd=DDD.D°"
+            // parts[3] = "sp=DDDD.Dm/s"
+            if (parts.length < 4) return null;
+            final String coords = parts[0];
             final int comma = coords.indexOf(',');
             if (comma < 0) return null;
             final double lat = Double.parseDouble(coords.substring(0, comma).trim());
-            final double lon = Double.parseDouble(coords.substring(comma + 1).trim());
-            final String hdStr = parts[1];
+            final double lon = Double.parseDouble(parts[1].trim());
+            final String hdStr = parts[2];
             final int eq = hdStr.indexOf('=');
             if (eq < 0) return null;
             final int degIdx = hdStr.indexOf('°');
