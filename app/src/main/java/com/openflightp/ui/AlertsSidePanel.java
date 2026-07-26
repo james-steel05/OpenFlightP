@@ -68,26 +68,18 @@ public final class AlertsSidePanel {
         panelView.setVisibility(View.VISIBLE);
         final View panel = panelView.findViewById(R.id.alerts_panel);
         final View scrim = panelView.findViewById(R.id.alerts_panel_scrim);
-        // ponytail: defensive — panel/scrim can be null on first call
-        // before the parent has measured (root width 0). Without
-        // this guard, the side-drawer crashes on first menu tap if
-        // the user clicks faster than the activity's first layout.
-        if (panel != null) {
-            panel.measure(
-                View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.AT_MOST));
-            final int panelWidth = panel.getMeasuredWidth();
-            panel.setTranslationX(panelWidth);
-            panel.animate()
-                    .translationX(0f)
-                    .setDuration(220L)
-                    .setInterpolator(new DecelerateInterpolator(1.5f))
-                    .start();
-        }
-        if (scrim != null) {
-            scrim.setAlpha(0f);
-            scrim.animate().alpha(1f).setDuration(220L).start();
-        }
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.AT_MOST));
+        final int panelWidth = panel.getMeasuredWidth();
+        panel.setTranslationX(panelWidth);
+        scrim.setAlpha(0f);
+        panel.animate()
+                .translationX(0f)
+                .setDuration(220L)
+                .setInterpolator(new DecelerateInterpolator(1.5f))
+                .start();
+        scrim.animate().alpha(1f).setDuration(220L).start();
         showing = true;
     }
 
@@ -141,17 +133,12 @@ public final class AlertsSidePanel {
                             int minFt, int maxFt, OnStep sink) {
         final View row = panelView.findViewById(includeId);
         if (row == null) return;
-        // ponytail: defensive — null guards on every findViewById
-        // result so a missing include child (e.g. layout inflation
-        // weirdness on certain OEM ROMs) crashes the panel rather
-        // than the app.
-        final TextView titleView = row.findViewById(R.id.alert_stepper_title);
-        if (titleView != null) titleView.setText(title);
-        final TextView valueView = row.findViewById(R.id.alert_stepper_value);
-        if (valueView != null) valueView.setText(valueFt + "ft");
+        ((TextView) row.findViewById(R.id.alert_stepper_title))
+                .setText(title);
+        ((TextView) row.findViewById(R.id.alert_stepper_value))
+                .setText(valueFt + "ft");
         final TextView minus = row.findViewById(R.id.alert_stepper_minus);
         final TextView plus  = row.findViewById(R.id.alert_stepper_plus);
-        if (minus == null || plus == null) return;
         minus.setOnClickListener(v -> {
             final int next = Math.max(minFt, valueFt - STEP_FT);
             if (next != valueFt) sink.apply(next);
@@ -163,10 +150,10 @@ public final class AlertsSidePanel {
     }
 
     private void wireDismiss() {
-        final View close = panelView.findViewById(R.id.alerts_panel_close);
-        if (close != null) close.setOnClickListener(v -> hide());
-        final View scrim = panelView.findViewById(R.id.alerts_panel_scrim);
-        if (scrim != null) scrim.setOnClickListener(v -> hide());
+        panelView.findViewById(R.id.alerts_panel_close)
+                .setOnClickListener(v -> hide());
+        panelView.findViewById(R.id.alerts_panel_scrim)
+                .setOnClickListener(v -> hide());
     }
 
     private void wireConeToggle() {
