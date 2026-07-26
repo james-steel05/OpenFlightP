@@ -18,7 +18,13 @@ import android.widget.TextView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.openflightp.databinding.ActivityMainBinding;
+import com.openflightp.ui.Alert;
+import com.openflightp.ui.AlertEvaluator;
+import com.openflightp.ui.AlertStackView;
+import com.openflightp.ui.AlertsSidePanel;
+import com.openflightp.ui.AlertStore;
 import com.openflightp.ui.BoundingBoxOverlayView;
+import com.openflightp.ui.ConeOverlayView;
 import com.openflightp.ui.DownloadListPanel;
 import com.openflightp.ui.DownloadStore;
 import com.openflightp.ui.FilterSidePanel;
@@ -50,6 +56,15 @@ public class MainActivity extends AppCompatActivity {
 
     private ActivityMainBinding binding;
 
+    /** Cached root FrameLayout. ActivityMainBinding.inflate
+     *  returns the root from {@code activity_main.xml} which is
+     *  itself a FrameLayout; the side panels (Key / Filter /
+     *  Download / Flight Plan / Alerts) all inflate into this
+     *  same ViewGroup so they sit above the GL surface and the
+     *  bbox / cone overlays. Cast once here so the panel
+     *  factories don't have to repeat the cast. */
+    private android.widget.FrameLayout rootContainer;
+
     /**
      * Key / legend side drawer. Lazily attached to the activity root
      * on first show. Owns its own inflated view; MainActivity just
@@ -76,6 +91,20 @@ public class MainActivity extends AppCompatActivity {
     private DownloadStore downloadStore;
 
     /**
+     * Alerts side-drawer + store + views. Lazily attached on the
+     * first {@link #showAlertsPanel()} call so the cone / store
+     * init cost isn't paid on every cold start. The store reads
+     * the yellow/red thresholds from SharedPreferences on first
+     * construction; the views are inflated by the layout system
+     * (see {@code activity_main.xml}).
+     */
+    private AlertsSidePanel alertsPanel;
+    private AlertStore      alertStore;
+    private AlertStackView  alertStackView;
+    private ConeOverlayView coneOverlayView;
+    private AlertStackView.OwnshipStateLite lastOwnshipPose;
+
+    /**
      * Singleton accessor for the active Activity. Set in onCreate after
      * the binding is inflated, cleared in onDestroy. {@code null} outside
      * the Activity's full lifetime, so callers must null-check. Used by
@@ -87,7 +116,7 @@ public class MainActivity extends AppCompatActivity {
     private static Boolean sCrashHandlerInstalled = null;
 
     /** Returns the currently active Activity, or {@code null} if none. */
-    static MainActivity instance() {
+    public static MainActivity instance() {
         return sInstance;
     }
 
@@ -147,6 +176,7 @@ public class MainActivity extends AppCompatActivity {
         sInstance = this;
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+        rootContainer = (android.widget.FrameLayout) binding.getRoot();
 
         // Top-level crash logger. The default handler kills the
         // process before logcat sees anything, so a user-reported
@@ -233,6 +263,22 @@ public class MainActivity extends AppCompatActivity {
             if (ss == null) return null;
             return new float[] { (float) ss[0], (float) ss[1] };
         });
+        // Step 8 — wire the cone overlay + alert stack view children.
+        // Both are inflated by the layout system; we cache them here
+        // and register the projector on the cone so its 3 lat/lon
+        // corners can be re-projected on every camera change.
+        alertStackView = binding.alertStack;
+        coneOverlayView = binding.coneOverlay;
+        sAlertsInstance = this;
+        if (coneOverlayView != null) {
+            coneOverlayView.setProjector(new ConeOverlayView.Projector() {
+                @Override public float[] project(double lat, double lon) {
+                    final double[] ss = nativeLatLonToScreen(lat, lon);
+                    if (ss == null) return null;
+                    return new float[] { (float) ss[0], (float) ss[1] };
+                }
+            });
+        }
         // Ensure the persistent-bbox cache is in sync with the
         // current download state. Eagerly create the store so the
         // cold-start case (saved active download before any list
@@ -560,6 +606,10 @@ public class MainActivity extends AppCompatActivity {
         // this point onAerodromeTap is a no-op even if a stray tap
         // event lands on the GLSurfaceView during teardown.
         sInstance = null;
+        // Step 8 — also clear the alerts-singleton. The probe holds
+        // no native refs but a stale sAlertsInstance after a destroy
+        // would mis-route the next MainActivity's JNI calls.
+        sAlertsInstance = null;
         super.onDestroy();
     }
 
@@ -707,6 +757,13 @@ public class MainActivity extends AppCompatActivity {
         final boolean showObst = obstaclesLineVisible(obst);
         final boolean showAero = aerodromesLineVisible(aero);
         final boolean showNav  = navaidsLineVisible(nav);
+        // Step 8 — drive the alerts pipeline off the same 100 ms
+        // tick that the status overlay already runs on. No-op until
+        // the user has opened the Alerts menu at least once
+        // (alertStore is created lazily on first showAlertsPanel()).
+        if (alertStore != null) {
+            tickAlerts();
+        }
         binding.statusOverlay.setText(
             "cam: "    + cam   + "\n" +
             "air: "    + air   + "\n" +
@@ -851,7 +908,7 @@ public class MainActivity extends AppCompatActivity {
             if (id == R.id.menu_flight_plan) {
                 showFlightPlanList();
             } else if (id == R.id.menu_alerts) {
-                android.util.Log.i("OpenFlightP", "menu: Alerts");
+                showAlertsPanel();
             } else if (id == R.id.menu_filter) {
                 showFilterPanel();
             } else if (id == R.id.menu_downloads) {
@@ -940,6 +997,161 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // -------------------------------------------------------------------
+    // Step 8 — alerts side-drawer + cone overlay + stack view
+    // -------------------------------------------------------------------
+
+    /**
+     * Lazy initializer for the alerts panel + store. Called
+     * from {@link #showAlertsPanel()} so we don't pay for the
+     * store before the user has ever opened the menu.
+     */
+    public AlertStore alertStore() {
+        if (alertStore == null) {
+            alertStore = new AlertStore(this);
+        }
+        return alertStore;
+    }
+
+    /**
+     * Most recent ownship pose (set on every overlay tick).
+     * Used by the dismiss handler in {@link AlertStackView} so
+     * the anti-flap merge has a current lat/lon + timestamp.
+     */
+    public AlertStackView.OwnshipStateLite lastOwnshipPose() {
+        return lastOwnshipPose;
+    }
+
+    /**
+     * Single tick of the alert pipeline. Reads ownship pose,
+     * runs the evaluator, merges with anti-flap, repaints
+     * the stack view, and (if visible) the cone overlay.
+     */
+    public void tickAlerts() {
+        if (alertStore == null) return;
+        final String stateStr = nativeOwnshipState();
+        final AlertStackView.OwnshipStateLite pose = parseOwnshipState(stateStr);
+        if (pose == null) return;
+        lastOwnshipPose = pose;
+        final AlertEvaluator evaluator = new AlertEvaluator();
+        final java.util.List<Alert> candidates =
+            evaluator.evaluate(
+                new AlertEvaluator.OwnshipPose(
+                    pose.lat, pose.lon, pose.altitudeMSLFt,
+                    pose.headingDeg, true),
+                alertStore.thresholds(),
+                MAIN_ACTIVITY_PROBE_INSTANCE,
+                System.currentTimeMillis());
+        alertStore.replaceAll(candidates, pose.lat, pose.lon,
+                              System.currentTimeMillis());
+        if (alertStackView != null) {
+            alertStackView.setAlerts(alertStore.alerts());
+        }
+        if (coneOverlayView != null && alertStore.isConeVisible()) {
+            coneOverlayView.setConeFromOwnship(
+                new AlertEvaluator.OwnshipPose(
+                    pose.lat, pose.lon, pose.altitudeMSLFt,
+                    pose.headingDeg, true));
+        }
+    }
+
+    /**
+     * Singleton accessor for the JNI surface that the
+     * {@link AlertEvaluator} uses. MainActivity registers
+     * itself in onCreate so the evaluator can call the static
+     * native methods without an instance indirection.
+     *
+     * <p>Note: the brief named this field {@code INSTANCE} +
+     * {@code instance()}, but the activity already exposes a
+     * package-private {@code static MainActivity instance()}
+     * (returning {@code sInstance}) which is the source of
+     * truth for the static {@code onAerodromeTap} /
+     * {@code onNavaidTap} entry points. Renamed to
+     * {@code sAlertsInstance} / {@code alertsInstance()} so the
+     * two singletons don't collide.
+     */
+    private static MainActivity sAlertsInstance;
+    public static MainActivity alertsInstance() { return sAlertsInstance; }
+
+    /**
+     * A standard {@link AlertEvaluator.MainActivityProbe} that
+     * delegates to the static natives on MainActivity. Created
+     * once on class load; the evaluator instances are
+     * short-lived but the probe is reused.
+     */
+    private static final AlertEvaluator.MainActivityProbe
+            MAIN_ACTIVITY_PROBE_INSTANCE = new AlertEvaluator.MainActivityProbe() {
+        @Override public int nativeGetObstaclesInCone(
+                double minLat, double minLon,
+                double maxLat, double maxLon,
+                int[] idsOut, double[] latOut, double[] lonOut,
+                double[] heightMSLOut) {
+            return MainActivity.nativeGetObstaclesInCone(
+                minLat, minLon, maxLat, maxLon,
+                idsOut, latOut, lonOut, heightMSLOut);
+        }
+    };
+
+    /**
+     * Show the alerts side-drawer. Idempotent (does nothing
+     * if already showing).
+     */
+    public void showAlertsPanel() {
+        if (alertsPanel == null) {
+            alertsPanel = new AlertsSidePanel(this, rootContainer);
+        }
+        alertsPanel.show();
+    }
+
+    /**
+     * Parse the {@code nativeOwnshipState()} format string
+     * into a {@link AlertStackView.OwnshipStateLite}.
+     * Returns null if the format doesn't match the expected
+     * shape (GPS not yet available). Format:
+     * {@code "ownship: LL.LLLL, LLL.LLLL  hd=DDD.D°  sp=DDDD.Dm/s"}.
+     *
+     * <p>The string is split on whitespace and '='. The leading
+     * "ownship:" prefix carries the lat/lon with a comma
+     * separator (no space after the colon). Heading ends at
+     * the degree sign. Speed is parsed-but-discarded: the cone
+     * overlay only needs heading, and the stack view's
+     * {@code bearingDeg} is the obstacle's bearing offset from
+     * the ownship heading, not the ground speed.
+     */
+    private AlertStackView.OwnshipStateLite parseOwnshipState(String s) {
+        if (s == null) return null;
+        try {
+            final String[] parts = s.split("\\s+");
+            // parts[0] = "ownship:LL.LLLL,LLL.LLLL"  (no space after colon)
+            // parts[1] = "hd=DDD.D°"
+            // parts[2] = "sp=DDDD.Dm/s"
+            if (parts.length < 3) return null;
+            final String first = parts[0];
+            final int colon = first.indexOf(':');
+            if (colon < 0) return null;
+            final String coords = first.substring(colon + 1);
+            final int comma = coords.indexOf(',');
+            if (comma < 0) return null;
+            final double lat = Double.parseDouble(coords.substring(0, comma).trim());
+            final double lon = Double.parseDouble(coords.substring(comma + 1).trim());
+            final String hdStr = parts[1];
+            final int eq = hdStr.indexOf('=');
+            if (eq < 0) return null;
+            final int degIdx = hdStr.indexOf('°');
+            if (degIdx < 0) return null;
+            final double heading = Double.parseDouble(
+                hdStr.substring(eq + 1, degIdx).trim());
+            return new AlertStackView.OwnshipStateLite(
+                lat, lon, /* altitude */ 0.0, heading, System.currentTimeMillis());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    // -------------------------------------------------------------------
+    // End Step 8
+    // -------------------------------------------------------------------
+
     /** Accessor for the download store. Lazily inits. */
     public com.openflightp.ui.DownloadStore downloadStore() {
         ensureDownloadStore();
@@ -999,6 +1211,10 @@ public class MainActivity extends AppCompatActivity {
         if (me.downloadStore.activeDownload() == null) return;
         me.binding.boundingBoxOverlay.recomputePersistRect();
         me.binding.boundingBoxOverlay.invalidate();
+        // Step 8 — re-project the cone's 3 lat/lon corners on every
+        // camera change so the triangle tracks pan/zoom/rotation.
+        // Cheap when no cone is set (early-out in recompute()).
+        if (me.coneOverlayView != null) me.coneOverlayView.recompute();
     }
 
     /**
