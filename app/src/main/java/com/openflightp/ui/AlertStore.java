@@ -57,7 +57,7 @@ public final class AlertStore {
     private static final String K_YELLOW_FT    = "yellow_threshold_ft";
     private static final String K_RED_FT       = "red_threshold_ft";
 
-    private static final boolean DEF_CONE_VISIBLE = true;
+    private static final boolean DEF_CONE_VISIBLE = false;
     private static final int     DEF_YELLOW_FT    = 500;
     private static final int     DEF_RED_FT       = 100;
 
