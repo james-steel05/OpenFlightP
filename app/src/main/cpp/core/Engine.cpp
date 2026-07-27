@@ -946,8 +946,13 @@ std::size_t Engine::obstaclesInBbox(
         info.id    = id;
         info.latDD = rec.latDD;
         info.lonDD = rec.lonDD;
-        // SACAA file stores heightMSL in metres (elevM); convert.
-        info.heightMSLFt = rec.elevM * 3.28084;
+        // SACAA file splits ground elevation (elevM = SiteELEVm)
+        // and structure height (heightM = HGTm) across two columns;
+        // the obstacle top in metres MSL is their sum. The CSV also
+        // ships the precomputed ELEVm / ELEVft columns but we read
+        // the components so the same code handles other OpenAir-style
+        // sources that don't pre-sum.
+        info.heightMSLFt = (rec.elevM + rec.heightM) * 3.28084;
         out.push_back(info);
     }
     return out.size();

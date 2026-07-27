@@ -171,7 +171,21 @@ OUTPUT: List<Alert>  (≤512 raw, typically 0-5 in flight)
 ```
 
 Severity enum: `{ RED, YELLOW }` (no GREEN — clearance ≥ threshold = not an
-alert at all).
+alert at all). The classification is purely on `clearanceFt`:
+`clearanceFt < redFt` → RED, `< yellowFt` → YELLOW, else drop. There is
+**no `clearance > 0` gate** — ownship below obstacle top
+(`clearanceFt < 0`) flows through the first branch and fires RED. So an
+ownship passing vertically under an obstacle's top always raises a RED
+alert (verified: ownship 4638 ft MSL under a 4662 ft MSL obstacle top
+produced a "clearance −24 ft" RED card).
+
+`heightOut[i]` must be the **obstacle top in feet MSL**, not the ground
+elevation. The SACAA CSV splits these into two columns (`SiteELEVm`
+ground + `HGTm` structure); the JNI converts to
+`(elevM + heightM) * 3.28084` before handing to Java. Using ground
+elevation alone would inflate every clearance by the site's ground
+elevation in feet and silently demote in-cone RED/YELLOW alerts to
+"none".
 
 `AlertEvaluator` is a stateless utility class — all state lives in
 `AlertStore`. The evaluator is pure Java (no Android imports), so it can be

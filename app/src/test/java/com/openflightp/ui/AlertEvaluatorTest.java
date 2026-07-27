@@ -140,6 +140,40 @@ public class AlertEvaluatorTest {
         assertTrue(alerts.isEmpty());
     }
 
+    @Test public void obstacleDirectlyAhead_negativeClearance_returnsRed() {
+        // Ownship below obstacle top — clearance = -50 ft. No
+        // clearance > 0 gate; first branch (clearance < redFt) fires.
+        fake.addObstacle(0, -26.11665, 28.24, 6000.0, "Tower");
+        List<Alert> alerts = AlertEvaluator.evaluate(
+            new AlertEvaluator.OwnshipPose(
+                -26.1333, 28.24, 5950.0, 0.0, true),
+            new AlertStore.Thresholds(500, 100),
+            fake, 1000L);
+        assertEquals(1, alerts.size());
+        assertEquals(Alert.Severity.RED,
+                     alerts.get(0).severity);
+        assertEquals(-50.0, alerts.get(0).clearanceFt, 0.001);
+    }
+
+    @Test public void heightIsObstacleTop_notGroundElevation() {
+        // The wire's height field must be the obstacle top, not the
+        // ground elevation. Ownship at 6000 ft, obstacle top at 6100 ft
+        // → clearance = -100 ft → RED. (Regression for the bug where
+        // Engine.cpp:950 used rec.elevM (ground elev) instead of
+        // rec.elevM + rec.heightM, which would have inflated the
+        // clearance by the ground elevation in feet.)
+        fake.addObstacle(0, -26.11665, 28.24, 6100.0, "Tower"); // top
+        List<Alert> alerts = AlertEvaluator.evaluate(
+            new AlertEvaluator.OwnshipPose(
+                -26.1333, 28.24, 6000.0, 0.0, true),
+            new AlertStore.Thresholds(500, 100),
+            fake, 1000L);
+        assertEquals(1, alerts.size());
+        assertEquals(-100.0, alerts.get(0).clearanceFt, 0.001);
+        assertEquals(Alert.Severity.RED,
+                     alerts.get(0).severity);
+    }
+
     @Test public void invalidOwnship_noAlerts() {
         // Ownship.valid = false → no eval, no alerts.
         fake.addObstacle(0, -25.56665, 28.24, 5950.0, "Tower");
