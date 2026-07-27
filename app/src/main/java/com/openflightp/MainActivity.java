@@ -1054,16 +1054,28 @@ public class MainActivity extends AppCompatActivity {
             // opened Alerts and the store exists) flips it visible.
             alertStackView.setVisibility(View.VISIBLE);
         }
-        if (coneOverlayView != null && alertStore.isConeVisible()) {
-            coneOverlayView.setConeFromOwnship(
-                new AlertEvaluator.OwnshipPose(
-                    pose.lat, pose.lon, pose.altitudeMSLFt,
-                    pose.headingDeg, true));
-            // Same story as the stack above: gone-by-default in the
-            // XML, first tickAlerts() makes it visible. setVisibility
-            // is a no-op when the view is already visible, so this
-            // is safe on every subsequent tick.
-            coneOverlayView.setVisibility(View.VISIBLE);
+        if (coneOverlayView != null) {
+            if (alertStore.isConeVisible()) {
+                coneOverlayView.setConeFromOwnship(
+                    new AlertEvaluator.OwnshipPose(
+                        pose.lat, pose.lon, pose.altitudeMSLFt,
+                        pose.headingDeg, true));
+                // Same story as the stack above: gone-by-default in the
+                // XML, first tickAlerts() makes it visible. setVisibility
+                // is a no-op when the view is already visible, so this
+                // is safe on every subsequent tick.
+                coneOverlayView.setVisibility(View.VISIBLE);
+            } else {
+                // Toggle off: hide the view AND drop the cached
+                // ownship pose so re-enabling shows the cone at
+                // the live ownship position. Without clearCone()
+                // the view would reappear at the last-known
+                // lat/lon (screen-locked to that stale point)
+                // until the next setConeFromOwnship() call
+                // updates it.
+                coneOverlayView.clearCone();
+                coneOverlayView.setVisibility(View.GONE);
+            }
         }
     }
 

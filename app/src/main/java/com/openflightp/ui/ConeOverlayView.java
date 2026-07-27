@@ -84,6 +84,18 @@ public class ConeOverlayView extends View {
         recompute();
     }
 
+    /** Drop any cached cone state so the next {@link
+     *  #setConeFromOwnship} call rebuilds from the current
+     *  ownship pose. Called when the user disables the cone
+     *  toggle so a re-enable shows the cone at the live
+     *  ownship position, not at the last-known position (which
+     *  would appear "screen-locked" until the ownship catches
+     *  up to the stale cached lat/lon). */
+    public void clearCone() {
+        hasCone = false;
+        invalidate();
+    }
+
     /** Re-project the stored corners via the projector. Called
      *  from {@code MainActivity.onRenderFrameCameraTick()} on
      *  every GL frame so the cone tracks pan/zoom/rotation. */
