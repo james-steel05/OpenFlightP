@@ -925,6 +925,29 @@ void Engine::latLonToScreen(double lat, double lon,
 #endif
 }
 
+// Cone-only isotropic projection: see Camera::worldToScreenIsotropic
+// for the math rationale. On device, identical threading pattern to
+// Engine::latLonToScreen above. Returns (0, 0) in host-build mode so
+// host-side tests stay trivially correct.
+void Engine::latLonToScreenIsotropic(
+        double lat, double lon,
+        double& outSx, double& outSy) const noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    if (glState_ == nullptr) {
+        outSx = 0.0;
+        outSy = 0.0;
+        return;
+    }
+    std::lock_guard<std::mutex> lk(glState_->cameraMutex_);
+    glState_->cam_.worldToScreenIsotropic(lat, lon, outSx, outSy);
+#else
+    (void)lat;
+    (void)lon;
+    outSx = 0.0;
+    outSy = 0.0;
+#endif
+}
+
 std::size_t Engine::obstaclesInBbox(
     double minLat, double maxLat,
     double minLon, double maxLon,

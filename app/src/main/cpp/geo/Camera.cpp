@@ -210,20 +210,27 @@ void Camera::worldToScreen(double lat, double lon,
 
     // Pixel-per-world-unit matches the tile/airspace/obstacle renderers.
     // TileRenderer draws each tile in clip space via
-    // `kClipPerWorldUnit = scale / 2`; the GL viewport is 2 clip units
-    // wide, so 1 clip unit = width/2 px. Combined:
-    //   1 world unit  =  scale/2 clip units  =  scale * width / 4 px
-    // The previous `scale * 256 / tilesAcross` formula was off by
-    // 5x (tilesAcross=5 for the 5x5 visible grid, but the layout
-    // makes each tile = width/4 px, not width/5 px), so the chevron
-    // drifted at 1/5 the expected speed and looked "stuck at centre"
-    // for small pan deltas.
-    const double pxPerWorldUnit = scale * static_cast<double>(width) / 4.0;
-    const double dxPx = (wx - camWx) * pxPerWorldUnit;
-    const double dyPx = (wy - camWy) * pxPerWorldUnit; // y grows down
+    // `kClipPerWorldUnit = scale / 2`; the GL viewport maps 1 clip unit
+    // to width/2 px in X and height/2 px in Y. So:
+    //   1 world unit in X  =  scale/2 clip units  =  scale * width  / 4 px
+    //   1 world unit in Y  =  scale/2 clip units  =  scale * height / 4 px
+    // The X and Y factors are DIFFERENT on a non-square viewport. Using
+    // `scale * width / 4` for Y too (the old single pxPerWorldUnit
+    // value) projected the icon to a Y position that disagreed with
+    // the tiles by `(width - height) * scale * wy / 4` pixels, and the
+    // disagreement grew linearly as the user panned. That is the
+    // "Y-only drift" the user reported: the icon and the GPS marker
+    // on the map were drawn at different Y positions, with the gap
+    // widening as the camera moved.
+    const double w = static_cast<double>(width);
+    const double h = static_cast<double>(height);
+    const double pxPerWorldUnitX = scale * w / 4.0;
+    const double pxPerWorldUnitY = scale * h / 4.0;
+    const double dxPx = (wx - camWx) * pxPerWorldUnitX;
+    const double dyPx = (wy - camWy) * pxPerWorldUnitY; // y grows down
 
-    outSx = static_cast<double>(width)  / 2.0 + dxPx;
-    outSy = static_cast<double>(height) / 2.0 + dyPx;
+    outSx = w / 2.0 + dxPx;
+    outSy = h / 2.0 + dyPx;
 
     // Apply heading-up rotation around viewport centre.
     // Rotating the world by +headingOffsetRad (CCW) is equivalent to
@@ -242,6 +249,66 @@ void Camera::worldToScreen(double lat, double lon,
         outSx = cx + rrx;
         outSy = cy + rry;
     }
+}
+
+// Step 13 — cone-only isotropic forward projection.
+//
+// Same input/output contract as worldToScreen but rotates the slippy
+// delta BEFORE the per-axis aspect scaling, so on a non-square
+// viewport the cone triangle stays isoceles regardless of which
+// heading the user has selected. worldToScreen's aspect-then-rotate
+// ordering breaks that symmetry on portrait phones because the X
+// and Y px-per-world-unit factors differ; rotating a non-uniformly
+// scaled vector by an arbitrary angle does NOT preserve length.
+//
+// Math justification: the cone's two edge corners are equidistant
+// from (camWx, camWy) in the slippy frame and mirrored across the
+// (slippy-frame) heading-up axis. Rotating that delta by
+// -headingOffsetRad aligns the heading axis with screen-up, leaving
+// the two corners at (Δx, Δy) and (-Δx, Δy) — pure mirror reflection
+// across screen-Y. Per-axis aspect scaling (Δx·pxX, Δy·pxY) preserves
+// the mirror (now at (-Δx·pxX, Δy·pxY)), so the pixel distance from
+// the viewport centre is identical for both corners.
+void Camera::worldToScreenIsotropic(
+        double lat, double lon,
+        double& outSx, double& outSy) const noexcept {
+    if (width == 0u || height == 0u) {
+        outSx = 0.0;
+        outSy = 0.0;
+        return;
+    }
+    int zi = static_cast<int>(zoom);
+    if (zi < 0)  zi = 0;
+    if (zi > 30) zi = 30; // avoid shift overflow
+
+    double wx = 0.0, wy = 0.0;
+    double camWx = 0.0, camWy = 0.0;
+    worldCoords(lat, lon, wx, wy);
+    worldCoords(this->lat, this->lon, camWx, camWy);
+
+    const double w = static_cast<double>(width);
+    const double h = static_cast<double>(height);
+    const double scale = static_cast<double>(1ULL << zi);
+    const double pxPerWorldUnitX = scale * w / 4.0;
+    const double pxPerWorldUnitY = scale * h / 4.0;
+
+    // Rotate the slippy delta by -headingOffsetRad FIRST (identity
+    // angle = no-op), then apply per-axis aspect. The ownship apex
+    // (Δx, Δy) == (0, 0) — rotation has no effect — projects to the
+    // viewport centre, matching the standard path's behaviour.
+    double dxWorld = wx - camWx;
+    double dyWorld = wy - camWy;
+    if (headingOffsetRad != 0.0) {
+        const double c = std::cos(-headingOffsetRad);
+        const double s = std::sin(-headingOffsetRad);
+        const double rx = c * dxWorld - s * dyWorld;
+        const double ry = s * dxWorld + c * dyWorld;
+        dxWorld = rx;
+        dyWorld = ry;
+    }
+
+    outSx = w / 2.0 + dxWorld * pxPerWorldUnitX;
+    outSy = h / 2.0 + dyWorld * pxPerWorldUnitY;
 }
 
 void Camera::setHeadingOffsetDeg(double headingDeg) noexcept {
@@ -278,16 +345,21 @@ void Camera::screenToLatLon(double sx, double sy,
     const double dxPx = px - static_cast<double>(width)  / 2.0;
     const double dyPx = py - static_cast<double>(height) / 2.0;
 
-    // Step 3: invert the px-per-world-unit factor from worldToScreen
-    // (scale * width / 4) to recover the world-space delta.
+    // Step 3: invert the per-axis px-per-world-unit factors from
+    // worldToScreen. X uses `scale * width / 4`; Y uses
+    // `scale * height / 4`. Using width for Y here (the old single
+    // value) was the inverse of the Y-drift bug — it would have
+    // returned a lat/lon that, when re-projected, didn't land on the
+    // same screen pixel.
     int zi = static_cast<int>(zoom);
     if (zi < 0)  zi = 0;
     if (zi > 30) zi = 30;
     const double scale = static_cast<double>(1ULL << zi);
-    const double pxPerWorldUnit = scale * static_cast<double>(width) / 4.0;
+    const double pxPerWorldUnitX = scale * static_cast<double>(width)  / 4.0;
+    const double pxPerWorldUnitY = scale * static_cast<double>(height) / 4.0;
 
-    const double dxWorld = dxPx / pxPerWorldUnit;
-    const double dyWorld = dyPx / pxPerWorldUnit;
+    const double dxWorld = dxPx / pxPerWorldUnitX;
+    const double dyWorld = dyPx / pxPerWorldUnitY;
 
     // Step 4: camera centre world coords + delta -> target world coords.
     double camWx = 0.0, camWy = 0.0;
@@ -305,15 +377,25 @@ void Camera::applyPixelScroll(double dxPx, double dyPx) noexcept {
         return;
     }
     // Match the worldToScreen projection's px-per-slippy-unit factor.
-    // Integer zoom z -> scale = 1 << z tiles per world edge; the
-    // projection renders 4 tiles across the viewport, so 1 world unit
-    // (full slippy [0, 1] range) = scale * width / 4 pixels. Floor the
-    // zoom (matches worldCoords + visibleTiles).
+    // Integer zoom z -> scale = 1 << z tiles per world edge. The
+    // projection renders the world in clip space with `scale/2` clip
+    // units per world unit; the GL viewport maps that to `width/2` px
+    // in X and `height/2` px in Y. So the per-axis px-per-world-unit
+    // factors are:
+    //   pxPerSlippyUnitX = scale * width  / 4   (for lon)
+    //   pxPerSlippyUnitY = scale * height / 4   (for lat)
+    // Using `scale * width / 4` for Y (the old single value) was the
+    // root cause of the Y-only drift: the camera moved an amount that
+    // didn't match the tile renderer's Y projection on a non-square
+    // viewport, so the icon and the world content shifted by different
+    // amounts on Y during panning. Floor the zoom (matches worldCoords
+    // + visibleTiles).
     const int zi = static_cast<int>(std::floor(zoom + 1e-9));
     if (zi < 0) return;
     if (zi > 30) return; // avoid shift overflow
     const double scale = static_cast<double>(1ULL << zi);
-    const double pxPerSlippyUnit = scale * static_cast<double>(width) / 4.0;
+    const double pxPerSlippyUnitX = scale * static_cast<double>(width)  / 4.0;
+    const double pxPerSlippyUnitY = scale * static_cast<double>(height) / 4.0;
 
     // Mercator compression: 1 px of vertical screen movement at
     // latitude L covers 1/cos(L) times more degrees of lat than 1 px
@@ -327,8 +409,8 @@ void Camera::applyPixelScroll(double dxPx, double dyPx) noexcept {
     // Sign convention = "content follows finger": camera moves
     // OPPOSITE to the finger, so right drag -> lon decreases, down
     // drag -> lat decreases.
-    lon += dxPx * 360.0 / pxPerSlippyUnit;
-    lat -= dyPx * 360.0 * safeCosLat / pxPerSlippyUnit;
+    lon += dxPx * 360.0 / pxPerSlippyUnitX;
+    lat -= dyPx * 360.0 * safeCosLat / pxPerSlippyUnitY;
 
     // Clamp latitude to Mercator valid range; wrap longitude.
     if (lat >  85.0) lat =  85.0;
@@ -359,7 +441,7 @@ void Camera::worldToClip(double lat, double lon,
 
     // Heading-up rotation: rotate the world CCW math by +headingOffsetRad
     // in the y-up clip frame so the aircraft's heading points up on
-    // screen. The tile, airspace, obstacle, and terrain renderers all
+    // screen. The tile, airspace, and obstacle renderers all
     // use this projection, so they rotate together as a single world.
     if (headingOffsetRad != 0.0) {
         const double c = std::cos(headingOffsetRad);

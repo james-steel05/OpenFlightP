@@ -272,7 +272,15 @@ public class MainActivity extends AppCompatActivity {
         if (coneOverlayView != null) {
             coneOverlayView.setProjector(new ConeOverlayView.Projector() {
                 @Override public float[] project(double lat, double lon) {
-                    final double[] ss = nativeLatLonToScreen(lat, lon);
+                    // Cone-only isotropic path: rotates the slippy
+                    // delta before per-axis aspect so the cone
+                    // triangle stays isoceles on portrait viewports.
+                    // BoundingBoxOverlayView above deliberately
+                    // keeps the standard nativeLatLonToScreen path
+                    // — its bbox is axis-aligned and not
+                    // rotationally symmetric around the camera
+                    // centre, so the asymmetry wasn't visible.
+                    final double[] ss = nativeLatLonToScreenIsotropic(lat, lon);
                     if (ss == null) return null;
                     return new float[] { (float) ss[0], (float) ss[1] };
                 }
@@ -1528,6 +1536,17 @@ public class MainActivity extends AppCompatActivity {
      * camera pans / zooms. Returns null on engine-not-ready.
      */
     public static native double[] nativeLatLonToScreen(double lat, double lon);
+
+    /**
+     * Cone-only isotropic forward projection: lat/lon -> viewport
+     * pixel (sx, sy). Same result type as {@link
+     * #nativeLatLonToScreen} but rotates the slippy delta BEFORE
+     * applying per-axis aspect correction, so the cone triangle
+     * stays isoceles regardless of viewport aspect ratio. Used
+     * exclusively by {@code ConeOverlayView}'s projector; returns
+     * null on engine-not-ready.
+     */
+    public static native double[] nativeLatLonToScreenIsotropic(double lat, double lon);
 
     /**
      * Quadtree query for the alerts feature. Fills the four

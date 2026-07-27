@@ -1437,6 +1437,24 @@ Java_com_openflightp_MainActivity_nativeLatLonToScreen(JNIEnv* env, jclass,
     return arr;
 }
 
+// Cone-only isotropic forward projection: rotate-first-then-aspect,
+// so the cone triangle stays isoceles on portrait viewports. Used
+// by ConeOverlayView's Java projector only. Returns null on
+// engine-not-ready (mirrors nativeLatLonToScreen above).
+JNIEXPORT jdoubleArray JNICALL
+Java_com_openflightp_MainActivity_nativeLatLonToScreenIsotropic(
+        JNIEnv* env, jclass, jdouble lat, jdouble lon) {
+    double sx = 0.0, sy = 0.0;
+    g_engine.latLonToScreenIsotropic(static_cast<double>(lat),
+                                     static_cast<double>(lon),
+                                     sx, sy);
+    jdoubleArray arr = env->NewDoubleArray(2);
+    if (arr == nullptr) return nullptr;
+    jdouble tmp[2] = {sx, sy};
+    env->SetDoubleArrayRegion(arr, 0, 2, tmp);
+    return arr;
+}
+
 // Quadtree query for the alerts feature. Fills the four parallel
 // Java arrays with every obstacle whose AABB intersects the cone
 // AABB. Returns the count actually written. Cap is the engine's

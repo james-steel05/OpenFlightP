@@ -305,6 +305,15 @@ public:
     void latLonToScreen(double lat, double lon,
                         double& outSx, double& outSy) const noexcept;
 
+    // Cone-only forward projection. Same contract as
+    // latLonToScreen, but delegates to Camera::worldToScreenIsotropic
+    // (rotate the slippy delta before per-axis aspect) so the cone
+    // triangle stays isoceles regardless of viewport aspect ratio.
+    // Used exclusively by ConeOverlayView's Java projector via
+    // nativeLatLonToScreenIsotropic.
+    void latLonToScreenIsotropic(double lat, double lon,
+                                 double& outSx, double& outSy) const noexcept;
+
     /**
      * Quadtree query: fill `out` with every obstacle whose
      * AABB intersects [minLat, maxLat] × [minLon, maxLon].

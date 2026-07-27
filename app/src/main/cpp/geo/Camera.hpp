@@ -83,13 +83,26 @@ struct Camera {
     void worldToScreen(double lat, double lon,
                        double& outSx, double& outSy) const noexcept;
 
+    // Cone-only forward projection. Same projection contract as
+    // worldToScreen, but rotates the slippy delta by -headingOffsetRad
+    // BEFORE applying the per-axis aspect correction (`scale*w/4` vs
+    // `scale*h/4`). On a non-square viewport, worldToScreen's
+    // aspect-then-rotate ordering makes the left/right cone edges
+    // unequal because the per-axis scales are different; rotate-first
+    // keeps the corners mirror-symmetric across screen-Y and the
+    // per-axis aspect scaling preserves that mirror. Used exclusively
+    // by ConeOverlayView's projector via Engine::latLonToScreenIsotropic.
+    // Honours headingOffsetRad in the same sense as worldToScreen.
+    void worldToScreenIsotropic(double lat, double lon,
+                                double& outSx, double& outSy) const noexcept;
+
     // Project (lat, lon) -> camera-relative clip-space coords (cx, cy).
     // Mirrors the projection the tile renderer uses: 4 world tile-grid
     // units at integer zoom z span clip width 2 (the full viewport).
-    // World overlays (airspaces, obstacles, terrain) call this so they
+    // World overlays (airspaces, obstacles) call this so they
     // stay aligned with the tile map as the camera pans/zooms. Honours
-    // `headingOffsetRad` so all four world layers (tiles, airspaces,
-    // obstacles, terrain) rotate together as a single world in
+    // `headingOffsetRad` so all world layers (tiles, airspaces,
+    // obstacles) rotate together as a single world in
     // heading-up mode. The tile renderer inlines the same math for
     // perf (per-corner worldCoords would be wasted work) — keep that
     // inline copy in sync with this one.
@@ -121,6 +134,14 @@ struct Camera {
     // Without this factor, vertical panning at mid/high latitudes
     // moves the camera too far and the ownship icon appears to drift
     // on the Y axis as the camera moves.
+    //
+    // The X path uses `scale * width / 4` and the Y path uses
+    // `scale * height / 4` as the px-per-slippy-unit factors. The
+    // per-axis split is what keeps the icon and the world content
+    // (tiles, airspaces, obstacles) at the same screen Y on
+    // a non-square viewport — a single value (the pre-fix
+    // `scale * width / 4` for both axes) caused the icon to drift
+    // off the GPS on the map during vertical panning.
     //
     // Clamps lat to (-85, 85) and wraps lon to (-180, 180). No-op if
     // width == 0 (camera not yet sized) or zoom is out of range.
