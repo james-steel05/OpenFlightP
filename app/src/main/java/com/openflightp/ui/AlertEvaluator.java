@@ -136,6 +136,14 @@ public final class AlertEvaluator {
                     sev,
                     timestampMs));
         }
+        // Spec §6.2: stack newest/closest at top. The JNI quadtree
+        // returns hits in Morton/Z-order, not distance order, so sort
+        // the survivors by distance ascending — card index 0 in
+        // AlertStackView then binds to the closest in-cone obstacle.
+        // Collections.sort on ArrayList is stable, so ties preserve
+        // quadtree iteration order.
+        java.util.Collections.sort(out,
+            (a, b) -> Double.compare(a.distanceM, b.distanceM));
         return out;
     }
 
