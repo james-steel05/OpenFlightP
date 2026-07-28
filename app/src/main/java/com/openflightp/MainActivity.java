@@ -355,6 +355,19 @@ public class MainActivity extends AppCompatActivity {
         ensureDownloadStore();
         updatePersistentBbox();
 
+        // Eagerly create the AlertStore so the alerts pipeline is
+        // live from the very first 100 ms overlay tick. Without
+        // this, tickAlerts() was gated on `alertStore != null` and
+        // silently no-op'd until the user opened the Alerts side
+        // panel — which was the only path that triggered the lazy
+        // init via AlertsSidePanel.refreshValues() ->
+        // main.alertStore(). Constructor cost is one
+        // SharedPreferences lookup (in-memory cache hit), so the
+        // earlier lazy deferral was premature optimisation that
+        // fought the user's expectation of "alerts active from app
+        // start". Mirrors ensureDownloadStore / ensureFlightPlanStore.
+        alertStore();
+
         // Step 5 mbtiles file — reused by onResume to open the bundled
         // tile database against the native engine.
         regional = new File(getFilesDir(), "regional_smoke.mbtiles");
@@ -881,9 +894,12 @@ public class MainActivity extends AppCompatActivity {
         final boolean showAero = aerodromesLineVisible(aero);
         final boolean showNav  = navaidsLineVisible(nav);
         // Step 8 — drive the alerts pipeline off the same 100 ms
-        // tick that the status overlay already runs on. No-op until
-        // the user has opened the Alerts menu at least once
-        // (alertStore is created lazily on first showAlertsPanel()).
+        // tick that the status overlay already runs on. The
+        // alertStore is now eagerly created in onCreate (see
+        // alertStore() near ensureDownloadStore), so this gate is
+        // defensive: tickAlerts() itself still null-checks and
+        // returns cleanly if the store hasn't been initialised for
+        // any reason (e.g. a future refactor moves the eager init).
         if (alertStore != null) {
             tickAlerts();
         }
@@ -1353,8 +1369,9 @@ public class MainActivity extends AppCompatActivity {
             alertStackView.setAlerts(alertStore.alerts());
             // activity_main.xml declares the stack visibility="gone"
             // so an empty cone is invisible at first launch; the
-            // first tickAlerts() that fires (now that the user has
-            // opened Alerts and the store exists) flips it visible.
+            // first tickAlerts() that fires (now always — the
+            // alertStore is eagerly created in onCreate) flips it
+            // visible.
             alertStackView.setVisibility(View.VISIBLE);
         }
         if (coneOverlayView != null) {
