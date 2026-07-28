@@ -138,6 +138,40 @@ public class MainActivity extends AppCompatActivity {
     private int followMode = 0;       // 0 = Off (FREE), 1 = Follow
     private int orientationMode = 0;  // 0 = NorthUp, 1 = HeadingUp
 
+    // Persisted across activity recreation (e.g. user backed HOME with
+    // "don't keep activities" on, or the system killed us under memory
+    // pressure). Without this, every resume starts at Hartbeespoort
+    // default zoom and loses the ownship pose. Written in onPause()
+    // BEFORE nativeShutdownGl() so the values reflect the live state;
+    // read in onCreate + reapplied after nativeInitGl completes.
+    private static final String PREFS = "openflightp_state";
+    private static final String K_CAM_LAT      = "camLat";
+    private static final String K_CAM_LON      = "camLon";
+    private static final String K_CAM_ZOOM     = "camZoom";
+    private static final String K_OWN_VALID    = "ownValid";
+    private static final String K_OWN_LAT      = "ownLat";
+    private static final String K_OWN_LON      = "ownLon";
+    private static final String K_OWN_HDG      = "ownHdg";
+    private static final String K_OWN_SPD      = "ownSpd";
+    private static final String K_OWN_ALT      = "ownAlt";
+    private static final String K_FOLLOW_MODE  = "followMode";
+    private static final String K_ORIENT_MODE  = "orientMode";
+
+    // Snapshot of last-known camera + ownship, loaded in onCreate from
+    // SharedPreferences and re-applied to the engine once initGl has
+    // finished. The `_` suffix distinguishes them from the live fields
+    // the engine's own API writes to (cam_, ownshipState_).
+    private boolean hasPersistedCamera_      = false;
+    private float  persistedCameraLat_       = Float.NaN;
+    private float  persistedCameraLon_       = Float.NaN;
+    private float  persistedCameraZoom_      = Float.NaN;
+    private boolean persistedOwnshipValid_   = false;
+    private float  persistedOwnshipLat_      = 0.0f;
+    private float  persistedOwnshipLon_      = 0.0f;
+    private float  persistedOwnshipHdg_      = 0.0f;
+    private float  persistedOwnshipSpd_      = 0.0f;
+    private float  persistedOwnshipAlt_      = 0.0f;
+
     private final Runnable overlayTick = new Runnable() {
         @Override
         public void run() {
@@ -172,6 +206,28 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Pull persisted state (camera, ownship, follow/orientation)
+        // BEFORE any JNI calls so the very first nativeSetCamera in
+        // onResume uses the user's last position, not the Hartbeespoort
+        // default. Persisted by onPause() before nativeShutdownGl().
+        // No-op on first-ever launch (default SharedPreferences).
+        final android.content.SharedPreferences prefs =
+            getSharedPreferences(PREFS, MODE_PRIVATE);
+        followMode      = prefs.getInt(K_FOLLOW_MODE, followMode);
+        orientationMode = prefs.getInt(K_ORIENT_MODE, orientationMode);
+        persistedOwnshipValid_ = prefs.getBoolean(K_OWN_VALID, false);
+        persistedOwnshipLat_   = prefs.getFloat (K_OWN_LAT, 0.0f);
+        persistedOwnshipLon_   = prefs.getFloat (K_OWN_LON, 0.0f);
+        persistedOwnshipHdg_   = prefs.getFloat (K_OWN_HDG, 0.0f);
+        persistedOwnshipSpd_   = prefs.getFloat (K_OWN_SPD, 0.0f);
+        persistedOwnshipAlt_   = prefs.getFloat (K_OWN_ALT, 0.0f);
+        persistedCameraLat_    = prefs.getFloat (K_CAM_LAT, Float.NaN);
+        persistedCameraLon_    = prefs.getFloat (K_CAM_LON, Float.NaN);
+        persistedCameraZoom_   = (float) prefs.getFloat (K_CAM_ZOOM, Float.NaN);
+        hasPersistedCamera_    = !Float.isNaN(persistedCameraLat_)
+                                && !Float.isNaN(persistedCameraLon_)
+                                && !Float.isNaN(persistedCameraZoom_);
 
         sInstance = this;
         binding = ActivityMainBinding.inflate(getLayoutInflater());
@@ -620,10 +676,40 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
 
-        // Step 8: seed the camera at Hartbeespoort. Default zoom 10 in
-        // production; 12 here for the Step 10 follow-up label
-        // verification (labels render at zoom >= 11).
-        nativeSetCamera(-25.7333, 27.8833, 12.0);
+        // Step 8: seed the camera. Default to Hartbeespoort zoom 12 on
+        // first launch; otherwise restore the last-known position from
+        // SharedPreferences so the user returns to the same view across
+        // HOME→resume cycles that recreate the activity (e.g. developer
+        // "don't keep activities" or low-memory kill). The restore
+        // happens via the JNI call below BEFORE mapGl.onResume() so the
+        // pending-camera cache inside Engine::initGl() picks it up.
+        final double seedLat  = hasPersistedCamera_
+            ? (double) persistedCameraLat_
+            : -25.7333;
+        final double seedLon  = hasPersistedCamera_
+            ? (double) persistedCameraLon_
+            : 27.8833;
+        final double seedZoom = hasPersistedCamera_
+            ? (double) persistedCameraZoom_
+            : 12.0;
+        nativeSetCamera(seedLat, seedLon, seedZoom);
+
+        // Restore the persisted ownship pose (if any) so the engine's
+        // first tick after resume shows the same position, heading,
+        // speed, altitude as before. The location provider's
+        // onLocationChanged callbacks will overwrite this with the
+        // next real GPS fix; until then it gives the user a stable
+        // ownship icon at the saved position rather than the default
+        // (0, 0, invalid).
+        if (persistedOwnshipValid_) {
+            nativeSetOwnship(
+                (double) persistedOwnshipLat_,
+                (double) persistedOwnshipLon_,
+                (double) persistedOwnshipHdg_,
+                (double) persistedOwnshipSpd_,
+                true);
+            nativeSetOwnshipAltitude((double) persistedOwnshipAlt_);
+        }
 
         // Note: we do NOT call nativeOpenTilesDatabase here. The bundled
         // regional_smoke.mbtiles is empty (created in onCreate but never
@@ -725,6 +811,19 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         overlayHandler.removeCallbacks(overlayTick);
+
+        // Persist the live camera + ownship BEFORE shutting down GL
+        // so the next onResume (which may be a fresh activity after
+        // the system killed this one under memory pressure) can
+        // rebuild the same view. We parse the same state strings the
+        // status overlay uses — no new JNI exports needed.
+        //
+        // The ownship-clear at the bottom of onPause is INTENTIONALLY
+        // after this read: we want to capture the last GPS-known pose,
+        // not the (0,0,invalid) reset we're about to push for shutdown.
+        final String camStr = nativeCameraState();
+        final String ownStr = nativeOwnshipState();
+        savePersistedState(camStr, ownStr);
 
         // Tear down the GL context cache BEFORE closing the overlay
         // stores. The renderers' GL handles belong to the EGL context
@@ -906,6 +1005,171 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateOrientationButtonLabel() {
         binding.orientationButton.setText(orientationMode == 0 ? "[NORTH↑]" : "[HDG↑]");
+    }
+
+    /**
+     * Capture the live camera + ownship state into the persisted
+     * SharedPreferences slot, mirroring the format the
+     * {@link #onCreate(Bundle) onCreate} read uses. Called from
+     * {@link #onPause()} before the GL context dies (so the values
+     * still reflect the user's actual view, not the default).
+     *
+     * <p>Camera format from {@code nativeCameraState()}:
+     * {@code "lat=%.4f lon=%.4f zoom=%.2f vw=%u vh=%u"} (or
+     * {@code "engine-not-ready"}).
+     *
+     * <p>Ownship format from {@code nativeOwnshipState()}:
+     * {@code "ownship: %.4f, %.4f  hd=DDD.D°  sp=DDDD.Dm/s  alt=AAAAAAA.Aft"}
+     * or {@code "ownship: 0.0000, 0.0000  hd=0.0°  sp=0.0m/s  alt=0.0ft"}
+     * for the freshly-reset state. We treat valid=false whenever the
+     * lat == 0 AND lon == 0 (the cluster clear-block at the bottom of
+     * onPause always emits those exact values) so the next onResume
+     * skips the JNI ownship-write and lets the GPS provider fill in
+     * the first real fix instead.
+     */
+    private void savePersistedState(String camStr, String ownStr) {
+        if (camStr == null || ownStr == null) return;
+        android.content.SharedPreferences prefs =
+            getSharedPreferences(PREFS, MODE_PRIVATE);
+        android.content.SharedPreferences.Editor ed = prefs.edit();
+
+        // ---- Camera ----
+        // "lat=-25.7333 lon=27.8833 zoom=10.00 vw=1080 vh=2200"
+        if (!camStr.equals("engine-not-ready")) {
+            try {
+                final float lat  = parseTaggedFloat(camStr, "lat=");
+                final float lon  = parseTaggedFloat(camStr, "lon=");
+                final float zoom = parseTaggedFloat(camStr, "zoom=");
+                if (!Float.isNaN(lat) && !Float.isNaN(lon) &&
+                    !Float.isNaN(zoom)) {
+                    ed.putFloat(K_CAM_LAT,  lat);
+                    ed.putFloat(K_CAM_LON,  lon);
+                    ed.putFloat(K_CAM_ZOOM, zoom);
+                }
+            } catch (RuntimeException ignored) {
+                // Malformed camera string — leave the prior persisted
+                // camera alone so the next onResume still falls back
+                // to the (last-good) values from the previous save.
+            }
+        }
+
+        // ---- Ownship ----
+        // "ownship: -25.7333, 27.8833  hd=120.0°  sp=22.5m/s  alt=4500.0ft"
+        // vs the freshly-reset "ownship: 0.0000, 0.0000  hd=0.0° ..."
+        // Strategy: parse out lat/lon/hd/sp/alt regardless; only mark
+        // valid=true when lat != 0 OR lon != 0. The reset block in
+        // onPause always pushes exactly (0, 0, …), so this is the
+        // natural "do we have a real position" signal.
+        try {
+            // Strip the "ownship:" prefix + leading whitespace so the
+            // coords end up in parts[0] like parseOwnshipState() does.
+            int start = ownStr.indexOf(':');
+            if (start >= 0) {
+                start++;
+                while (start < ownStr.length() && ownStr.charAt(start) <= ' ') start++;
+                final String body = ownStr.substring(start);
+                final String[] parts = body.split("\\s+");
+                if (parts.length >= 4) {
+                    final String coords = parts[0];
+                    final int comma = coords.indexOf(',');
+                    if (comma > 0) {
+                        final float lat = (float) Double.parseDouble(
+                            coords.substring(0, comma).trim());
+                        final float lon = (float) Double.parseDouble(
+                            parts[1].trim());
+                        final float hd  = (float) parseTaggedFloatish(
+                            parts.length > 2 ? parts[2] : null, "hd=", "°");
+                        final float sp  = (float) parseTaggedFloatish(
+                            parts.length > 3 ? parts[3] : null, "sp=", "m/s");
+                        final float alt = (float) parseTaggedFloatish(
+                            parts.length > 4 ? parts[4] : null, "alt=", "ft");
+
+                        // Treat the freshly-reset shape as invalid so
+                        // the next onResume doesn't push (0,0,…) into
+                        // a brand-new engine.
+                        final boolean valid = (lat != 0.0f || lon != 0.0f);
+                        ed.putBoolean(K_OWN_VALID, valid);
+                        ed.putFloat(K_OWN_LAT, lat);
+                        ed.putFloat(K_OWN_LON, lon);
+                        ed.putFloat(K_OWN_HDG, hd);
+                        ed.putFloat(K_OWN_SPD, sp);
+                        ed.putFloat(K_OWN_ALT, alt);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Malformed ownship string — same policy as camera: leave
+            // the previous valid pose in place.
+        }
+
+        // Mode toggles were already mirrored by their click handlers;
+        // this is the belt-and-braces save in case the user toggled
+        // then immediately HOME'd before the click handler finished.
+        ed.putInt(K_FOLLOW_MODE, followMode);
+        ed.putInt(K_ORIENT_MODE, orientationMode);
+
+        // apply() is async (queued to the prefs thread); for our
+        // goal of "the next onResume sees these values", that's
+        // fast enough — apply() flushes to disk before the
+        // process is actually killed under low-memory pressure,
+        // and on a normal HOME/resume the activity is just paused,
+        // not destroyed, so the in-memory prefs cache survives
+        // regardless.
+        ed.apply();
+    }
+
+    /**
+     * Parse {@code "<tag>VALUE"} from {@code src} where VALUE is the
+     * longest run of characters following the tag that is neither
+     * whitespace, '+', '-', '.', nor a digit. Returns NaN if the tag
+     * is missing or the value isn't a valid float.
+     *
+     * <p>Used for the camera's {@code "lat=%.4f lon=%.4f zoom=%.2f
+     * vw=%u vh=%u"} string.
+     */
+    private static float parseTaggedFloat(String src, String tag) {
+        final int t = src.indexOf(tag);
+        if (t < 0) return Float.NaN;
+        int v = t + tag.length();
+        int end = v;
+        while (end < src.length()) {
+            final char c = src.charAt(end);
+            if (c == ' ' || c == '\t' || c == '\n') break;
+            end++;
+        }
+        try {
+            return Float.parseFloat(src.substring(v, end).trim());
+        } catch (NumberFormatException ex) {
+            return Float.NaN;
+        }
+    }
+
+    /**
+     * Parse {@code "<tag>VALUE<suffix>"} from {@code part} where
+     * VALUE runs from after the tag until the first non-numeric
+     * non-sign character (the suffix is a unit like "°", "m/s",
+     * "ft"). Returns NaN if part is null / has no tag / no digits.
+     *
+     * <p>Used for the ownship's {@code "hd=120.0°"}, {@code "sp=22.5m/s"},
+     * {@code "alt=4500.0ft"} fields — each lives in its own split part,
+     * so we don't scan the whole string for the tag.
+     */
+    private static float parseTaggedFloatish(String part, String tag, String suffix) {
+        if (part == null) return Float.NaN;
+        final int t = part.indexOf(tag);
+        if (t < 0) return Float.NaN;
+        int v = t + tag.length();
+        int end = v;
+        while (end < part.length()) {
+            final char c = part.charAt(end);
+            if ((c < '0' || c > '9') && c != '.' && c != '-' && c != '+') break;
+            end++;
+        }
+        try {
+            return Float.parseFloat(part.substring(v, end).trim());
+        } catch (NumberFormatException ex) {
+            return Float.NaN;
+        }
     }
 
     // -------------------------------------------------------------------
