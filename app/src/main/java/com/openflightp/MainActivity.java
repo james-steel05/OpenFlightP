@@ -228,6 +228,12 @@ public class MainActivity extends AppCompatActivity {
         hasPersistedCamera_    = !Float.isNaN(persistedCameraLat_)
                                 && !Float.isNaN(persistedCameraLon_)
                                 && !Float.isNaN(persistedCameraZoom_);
+        android.util.Log.i("OpenFlightP",
+            "onCreate persist read: camera=" + hasPersistedCamera_ +
+            " lat=" + persistedCameraLat_ +
+            " lon=" + persistedCameraLon_ +
+            " zoom=" + persistedCameraZoom_ +
+            " ownshipValid=" + persistedOwnshipValid_);
 
         sInstance = this;
         binding = ActivityMainBinding.inflate(getLayoutInflater());
@@ -693,6 +699,9 @@ public class MainActivity extends AppCompatActivity {
             ? (double) persistedCameraZoom_
             : 12.0;
         nativeSetCamera(seedLat, seedLon, seedZoom);
+        android.util.Log.i("OpenFlightP",
+            "onResume camera seed: lat=" + seedLat +
+            " lon=" + seedLon + " zoom=" + seedZoom);
 
         // Restore the persisted ownship pose (if any) so the engine's
         // first tick after resume shows the same position, heading,
@@ -824,6 +833,8 @@ public class MainActivity extends AppCompatActivity {
         final String camStr = nativeCameraState();
         final String ownStr = nativeOwnshipState();
         savePersistedState(camStr, ownStr);
+        android.util.Log.i("OpenFlightP",
+            "persist: camStr=[" + camStr + "] ownStr=[" + ownStr + "]");
 
         // Tear down the GL context cache BEFORE closing the overlay
         // stores. The renderers' GL handles belong to the EGL context
@@ -1045,6 +1056,13 @@ public class MainActivity extends AppCompatActivity {
                     ed.putFloat(K_CAM_LAT,  lat);
                     ed.putFloat(K_CAM_LON,  lon);
                     ed.putFloat(K_CAM_ZOOM, zoom);
+                    android.util.Log.i("OpenFlightP",
+                        "persist: camera saved lat=" + lat +
+                        " lon=" + lon + " zoom=" + zoom);
+                } else {
+                    android.util.Log.w("OpenFlightP",
+                        "persist: camera NOT saved (parse failed) " +
+                        "lat=" + lat + " lon=" + lon + " zoom=" + zoom);
                 }
             } catch (RuntimeException ignored) {
                 // Malformed camera string — leave the prior persisted
@@ -1094,6 +1112,10 @@ public class MainActivity extends AppCompatActivity {
                         ed.putFloat(K_OWN_HDG, hd);
                         ed.putFloat(K_OWN_SPD, sp);
                         ed.putFloat(K_OWN_ALT, alt);
+                        android.util.Log.i("OpenFlightP",
+                            "persist: ownship saved valid=" + valid +
+                            " lat=" + lat + " lon=" + lon +
+                            " hd="  + hd  + " sp=" + sp  + " alt=" + alt);
                     }
                 }
             }
