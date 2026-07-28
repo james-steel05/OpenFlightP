@@ -450,10 +450,32 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
         // Re-entry after EGL context loss. shutdownGl() called
         // tileRenderer_.attach(nullptr) (so the renderer would not
         // touch a dead cache through its old handle), and detached
-        // the GL handles. We must re-attach the cache here so the
+        // the GL handles. It also joined the tile-fetch worker (so
+        // no tiles would be in flight while the EGL context was
+        // being torn down). We must re-attach the cache here so the
         // renderer has a target to draw and the next ensureGlBuffers
-        // can re-upload against the new EGL context.
+        // can re-upload against the new EGL context — AND we must
+        // restart the worker, otherwise the cache stays empty
+        // forever (no fetcher, every textureHandle() returns 0,
+        // every visible tile is skipped in drawFrame, the framebuffer
+        // stays at the clear color = black).
         glState_->tileRenderer_.attach(glState_->tileCache_);
+        if (glState_->tileWorker_ != nullptr &&
+            !glState_->tileWorker_->isRunning()) {
+            // Worker was joined in shutdownGl; join() resets started_
+            // so start() can spin a fresh thread on the same queue +
+            // decoder. Clear the queue's stop flag first so the new
+            // thread's first tryClaim() succeeds instead of returning
+            // false forever. The cache's pointer to the queue is
+            // unchanged — only the worker thread needs a fresh life.
+            __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                                "initGl: restarting tile-fetch worker");
+            if (glState_->tileQueue_ != nullptr) {
+                glState_->tileQueue_->resetStop();
+            }
+            glState_->tileWorker_->start(
+                glState_->tileQueue_, &glState_->decoder_);
+        }
     }
 
     // Apply the pending camera values if setCamera was called before

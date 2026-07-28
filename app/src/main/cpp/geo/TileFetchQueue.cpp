@@ -112,6 +112,16 @@ bool TileFetchQueue::stopped() const noexcept {
     return stop_;
 }
 
+void TileFetchQueue::resetStop() noexcept {
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (stop_) {
+        stop_ = false;
+        // Wake any waiter. waitForReady() returns on stop_=true; after
+        // we clear it, the GL thread will block until something is
+        // actually ready, but no spurious wakeups are produced.
+    }
+}
+
 void TileFetchQueue::waitForReady() noexcept {
     std::unique_lock<std::mutex> lk(mtx_);
     cv_.wait(lk, [this] { return stop_ || !ready_.empty(); });

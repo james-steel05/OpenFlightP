@@ -101,6 +101,14 @@ public:
     void stop() noexcept;
     bool stopped() const noexcept;
 
+    // GL thread: clear the stop flag so the queue can be reused by a
+    // future worker (typically after Engine::shutdownGl -> Engine::initGl
+    // re-entry). Called from Engine::initGl on the re-entry path
+    // BEFORE TileFetchWorker::start() spins up the new thread, so the
+    // worker's first tryClaim() succeeds. No-op when the queue is not
+    // actually stopped, so it's safe to call unconditionally on re-entry.
+    void resetStop() noexcept;
+
     // GL thread: block until at least one ready entry is available
     // OR the worker is stopped. Used by the flushReady path so the
     // GL thread doesn't busy-spin when nothing is happening.

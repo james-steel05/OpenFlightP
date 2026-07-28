@@ -148,6 +148,26 @@ int main() {
         CHECK(q.stopped(), "stopped() returns true");
     }
 
+    // (7) resetStop() clears the stop flag so the queue can be reused
+    //     after Engine::shutdownGl -> initGl re-entry. Critical for
+    //     HOME/resume cycles: without resetStop, the new worker spun
+    //     up by TileFetchWorker::start() would immediately see
+    //     tryClaim() return false and exit the loop, leaving the
+    //     cache empty forever. Mirrors the assert above but verifies
+    //     the opposite transition.
+    {
+        TileFetchQueue q;
+        q.stop();
+        CHECK(q.stopped(), "stopped() returns true after stop()");
+        q.resetStop();
+        CHECK(!q.stopped(),
+              "stopped() returns false after resetStop()");
+        // resetStop on an already-non-stopped queue is a no-op
+        // (covered by the guard inside the implementation).
+        q.resetStop();
+        CHECK(!q.stopped(), "double resetStop stays cleared");
+    }
+
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

@@ -59,6 +59,16 @@ void TileFetchWorker::join() noexcept {
     if (thread_.joinable()) {
         thread_.join();
     }
+    // Reset started_ so the next Engine::initGl() (after a HOME/resume
+    // cycle destroyed the EGL context) can spin up a fresh worker
+    // thread on the same queue + decoder. Without this, start()
+    // returns true without doing anything because it has the same
+    // started_==true early-return on line 44, and the cache stays
+    // empty forever — every drawFrame skips every tile (no textures,
+    // no fetcher) and the user sees a black map. See Engine::shutdownGl
+    // for the matching tear-down + the re-entry path in Engine::initGl
+    // (`else { ... re-attach }`) which now also restarts the worker.
+    started_ = false;
 }
 
 void TileFetchWorker::run() noexcept {
