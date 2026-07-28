@@ -400,8 +400,8 @@ void Camera::applyPixelScroll(double dxPx, double dyPx) noexcept {
     // Mercator compression: 1 px of vertical screen movement at
     // latitude L covers 1/cos(L) times more degrees of lat than 1 px
     // at the equator. Without the cos(L) factor, a vertical pan at
-    // lat=-25.7 (Hartbeespoort) overshoots by ~11% and the ownship
-    // icon appears to drift on the Y axis as the camera moves.
+    // lat=-30.56 overshoots by ~14% and the ownship icon appears
+    // to drift on the Y axis as the camera moves.
     const double cosLat = std::cos(lat * (kPi / 180.0));
     const double safeCosLat = (std::fabs(cosLat) < 1e-6) ? 1e-6 : cosLat;
 

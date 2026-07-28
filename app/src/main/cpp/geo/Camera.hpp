@@ -15,8 +15,8 @@
 //
 // Project coordinate convention: north-positive latitude, East-positive
 // longitude (matches `geometry::kSAFrame{-35, -22, 16, 33}` and the
-// slippy inverse projection). The default values place the camera on
-// Hartbeespoort, South Africa (-25.7333, 27.8833).
+// slippy inverse projection). The default values place the camera at
+// (-30.5595, 22.9375).
 
 #pragma once
 
@@ -30,8 +30,8 @@
 namespace aviation::geo {
 
 struct Camera {
-    double         lat   = -25.7333;   // Hartbeespoort, South Africa
-    double         lon   =  27.8833;
+    double         lat   = -30.5595;   // Default home (-30.5595, 22.9375)
+    double         lon   =  22.9375;
     double         zoom  = 10.0;
     std::uint32_t  width = 0;
     std::uint32_t height = 0;

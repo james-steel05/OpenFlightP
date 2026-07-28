@@ -243,8 +243,8 @@ public class MapGLSurfaceView extends GLSurfaceView {
                     // the project default so onScale has something to
                     // work with once the engine catches up; the factor
                     // will still be applied correctly.
-                    gestureStartLat  = -25.7333;
-                    gestureStartLon  =  27.8833;
+                    gestureStartLat  = -30.5595;
+                    gestureStartLon  =  22.9375;
                     gestureStartZoom = 10.0;
                     gestureStartSpan = 1.0f; // prevent div-by-zero
                 }

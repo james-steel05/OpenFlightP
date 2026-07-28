@@ -64,7 +64,7 @@ int main() {
     // the camera (in pixels) on both axes.
     constexpr double kGpsLat = -25.70;   // 0.033 deg north of cam
     constexpr double kGpsLon =  27.91;   // 0.027 deg east of cam
-    constexpr double kCamLat = -25.7333; // Hartbeespoort
+    constexpr double kCamLat = -25.7333; // test fixture: S. hemisphere
     constexpr double kCamLon =  27.8833;
     constexpr double kZoom   = 11.0;
     constexpr std::uint32_t kW = 1024;
@@ -161,9 +161,10 @@ int main() {
                    "10 right pans: icon Y delta == 0 (no Y drift)");
     }
 
-    // (5) Same at higher lat (Hartbeespoort is lat=-25.7, but try
-    //     lat=-60 to be sure the cos factor kicks in for the Y pan
-    //     case and that horizontal pans still don't drift on Y).
+    // (5) Same at higher lat (the previous test fixture was
+    //     lat=-25.7; try lat=-60 to be sure the cos factor kicks
+    //     in for the Y pan case and that horizontal pans still
+    //     don't drift on Y).
     {
         Camera cam;
         cam.lat = -60.0;

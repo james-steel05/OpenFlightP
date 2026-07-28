@@ -5,8 +5,9 @@
 // handler (native-lib.cpp) computed `dLat = dy * 360 / worldPx`,
 // which is the EQUATORIAL pixel-to-degree conversion. Because the
 // slippy-y axis is Mercator, this is wrong at every latitude other
-// than the equator. At lat=-25.7333 (Hartbeespoort, the project
-// default) the conversion overshoots by 1/cos(25.7) = 1.11x, so a
+// than the equator. At lat=-25.7333 (a project test fixture at
+// Southern-Hemisphere mid-latitude) the conversion overshoots by
+// 1/cos(25.7) = 1.11x, so a
 // 100 px vertical pan moves the camera ~11 px further than the user
 // expects and the ownship icon (drawn at the projected GPS) appears
 // to drift on the Y axis as the camera moves.
@@ -51,7 +52,7 @@ int main() {
     //     dLon = 100 * 360 / 524288 = 0.0687 deg.
     {
         Camera cam;
-        cam.lat  = -25.7333;   // Hartbeespoort
+        cam.lat  = -25.7333;   // test fixture: S. hemisphere mid-lat
         cam.lon  =  27.8833;
         cam.zoom = 11.0;
         cam.width  = 1024;
@@ -68,11 +69,12 @@ int main() {
     }
 
     // (2) Y (lat) scroll: 100 px vertical at zoom 11, lat=-25.7333.
-    //     With the Mercator correction, dLat = dyPx * 360 * cos(lat) / pxPerSlippyUnit.
-    //     cos(25.7333) = 0.901. Expected dLat = 100 * 360 * 0.901 / 524288 = 0.0619 deg.
-    //     The PREVIOUS (buggy) formula gave 100 * 360 / 524288 = 0.0687 deg
-    //     (~11% too far). The icon would have drifted by ~11 px on the
-    //     Y axis for every 100 px of vertical pan.
+    //     The Y px-per-world-unit uses height (NOT width) so the
+    //     camera delta matches the tile renderer's Y projection on a
+    //     non-square viewport (the "Y-only-drift" fix). For 1024x768
+    //     at zoom 11: pxPerSlippyUnitY = scale * height / 4 = 393216.
+    //     With the Mercator cos factor: dLat = dyPx * 360 * cos / pxPerSlippyUnitY
+    //     = 100 * 360 * 0.901 / 393216 = 0.0825 deg.
     {
         Camera cam;
         cam.lat  = -25.7333;
@@ -83,15 +85,17 @@ int main() {
         const double beforeLat = cam.lat;
         // 100 px down drag (positive dy).
         cam.applyPixelScroll(0.0, 100.0);
-        const double expectedDelta = 100.0 * 360.0 * 0.901 / 524288.0;
+        const double pxPerSlippyUnitY =
+            2048.0 * 768.0 / 4.0; // = 393216
+        const double expectedDelta = 100.0 * 360.0 * 0.901 / pxPerSlippyUnitY;
         CHECK_NEAR(cam.lat - beforeLat, -expectedDelta, 1e-3,
-                   "100 px down drag: lat decreases by 360*100*cos(lat)/pxPerSlippyUnit");
+                   "100 px down drag: lat decreases by 360*100*cos(lat)/pxPerSlippyUnitY (height-based)");
         // Lon unchanged.
         CHECK_NEAR(cam.lon, 27.8833, 1e-9, "vertical scroll leaves lon unchanged");
     }
 
-    // (3) Y at the equator: cos(0) = 1, so dLat = dyPx * 360 / pxPerSlippyUnit
-    //     (no compression correction needed).
+    // (3) Y at the equator: cos(0) = 1, so dLat = dyPx * 360 / pxPerSlippyUnitY
+    //     (no compression correction needed; height-based factor).
     {
         Camera cam;
         cam.lat  = 0.0;
@@ -101,14 +105,17 @@ int main() {
         cam.height = 768;
         const double beforeLat = cam.lat;
         cam.applyPixelScroll(0.0, 100.0);
-        const double expectedDelta = 100.0 * 360.0 / 524288.0;
+        const double pxPerSlippyUnitY = 2048.0 * 768.0 / 4.0;
+        const double expectedDelta = 100.0 * 360.0 / pxPerSlippyUnitY;
         CHECK_NEAR(cam.lat - beforeLat, -expectedDelta, 1e-9,
-                   "100 px down drag at equator: lat decreases by 360*100/pxPerSlippyUnit");
+                   "100 px down drag at equator: lat decreases by 360*100/pxPerSlippyUnitY");
     }
 
     // (4) Y at a high latitude (e.g. -60): cos(60) = 0.5, so the
-    //     correction is 2x. Without the fix, the camera would have
-    //     moved 2x too far in lat, causing severe Y-axis drift.
+    //     correction is 2x (Mercator compression). Without the
+    //     height-based factor, the camera would have moved the
+    //     WRONG amount on a non-square viewport and the icon would
+    //     have drifted off the GPS on the map.
     {
         Camera cam;
         cam.lat  = -60.0;
@@ -118,9 +125,10 @@ int main() {
         cam.height = 768;
         const double beforeLat = cam.lat;
         cam.applyPixelScroll(0.0, 100.0);
-        const double expectedDelta = 100.0 * 360.0 * 0.5 / 524288.0;
+        const double pxPerSlippyUnitY = 2048.0 * 768.0 / 4.0;
+        const double expectedDelta = 100.0 * 360.0 * 0.5 / pxPerSlippyUnitY;
         CHECK_NEAR(cam.lat - beforeLat, -expectedDelta, 1e-3,
-                   "100 px down drag at lat=-60: lat decreases by 2x-compressed factor");
+                   "100 px down drag at lat=-60: lat decreases by 2x-compressed factor (height-based)");
     }
 
     // (5) Round-trip: scroll by (dx, dy), then scroll by (-dx, -dy) at

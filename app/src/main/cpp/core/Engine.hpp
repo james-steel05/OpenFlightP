@@ -672,7 +672,7 @@ private:
     // (the JNI UI thread often runs setCamera during onResume before
     // the GL surface is sized), we cache the values here and apply
     // them when initGl creates the glState_. Without this, the
-    // camera would keep its struct default (Hartbeespoort @ zoom 10)
+    // camera would keep its struct default (-30.5595, 22.9375 @ zoom 10)
     // and any zoom override would be silently dropped.
     bool   pendingCameraSet_  = false;
     double pendingCameraLat_  = 0.0;

@@ -481,8 +481,8 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
     // Apply the pending camera values if setCamera was called before
     // initGl (the JNI UI thread often runs setCamera during onResume
     // before the GL surface is sized). Without this, the camera would
-    // keep its struct default (Hartbeespoort @ zoom 10) and any zoom
-    // override would be silently dropped.
+    // keep its struct default (-30.5595, 22.9375 @ zoom 10) and any
+    // zoom override would be silently dropped.
     if (pendingCameraSet_) {
         glState_->cam_.lat  = pendingCameraLat_;
         glState_->cam_.lon  = pendingCameraLon_;

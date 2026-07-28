@@ -140,8 +140,8 @@ public class MainActivity extends AppCompatActivity {
 
     // Persisted across activity recreation (e.g. user backed HOME with
     // "don't keep activities" on, or the system killed us under memory
-    // pressure). Without this, every resume starts at Hartbeespoort
-    // default zoom and loses the ownship pose. Written in onPause()
+    // pressure). Without this, every resume starts at the default
+    // lat/lon/zoom and loses the ownship pose. Written in onPause()
     // BEFORE nativeShutdownGl() so the values reflect the live state;
     // read in onCreate + reapplied after nativeInitGl completes.
     private static final String PREFS = "openflightp_state";
@@ -209,8 +209,8 @@ public class MainActivity extends AppCompatActivity {
 
         // Pull persisted state (camera, ownship, follow/orientation)
         // BEFORE any JNI calls so the very first nativeSetCamera in
-        // onResume uses the user's last position, not the Hartbeespoort
-        // default. Persisted by onPause() before nativeShutdownGl().
+        // onResume uses the user's last position, not the default.
+        // Persisted by onPause() before nativeShutdownGl().
         // No-op on first-ever launch (default SharedPreferences).
         final android.content.SharedPreferences prefs =
             getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -695,19 +695,20 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
 
-        // Step 8: seed the camera. Default to Hartbeespoort zoom 12 on
-        // first launch; otherwise restore the last-known position from
-        // SharedPreferences so the user returns to the same view across
-        // HOME→resume cycles that recreate the activity (e.g. developer
-        // "don't keep activities" or low-memory kill). The restore
-        // happens via the JNI call below BEFORE mapGl.onResume() so the
-        // pending-camera cache inside Engine::initGl() picks it up.
+        // Step 8: seed the camera. Default to lat -30.5595, lon 22.9375
+        // (zoom 12) on first launch; otherwise restore the last-known
+        // position from SharedPreferences so the user returns to the
+        // same view across HOME→resume cycles that recreate the
+        // activity (e.g. developer "don't keep activities" or low-
+        // memory kill). The restore happens via the JNI call below
+        // BEFORE mapGl.onResume() so the pending-camera cache inside
+        // Engine::initGl() picks it up.
         final double seedLat  = hasPersistedCamera_
             ? (double) persistedCameraLat_
-            : -25.7333;
+            : -30.5595;
         final double seedLon  = hasPersistedCamera_
             ? (double) persistedCameraLon_
-            : 27.8833;
+            : 22.9375;
         final double seedZoom = hasPersistedCamera_
             ? (double) persistedCameraZoom_
             : 12.0;
@@ -1061,7 +1062,7 @@ public class MainActivity extends AppCompatActivity {
         android.content.SharedPreferences.Editor ed = prefs.edit();
 
         // ---- Camera ----
-        // "lat=-25.7333 lon=27.8833 zoom=10.00 vw=1080 vh=2200"
+        // "lat=-30.5595 lon=22.9375 zoom=10.00 vw=1080 vh=2200"
         if (!camStr.equals("engine-not-ready")) {
             try {
                 final float lat  = parseTaggedFloat(camStr, "lat=");
@@ -1088,7 +1089,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // ---- Ownship ----
-        // "ownship: -25.7333, 27.8833  hd=120.0°  sp=22.5m/s  alt=4500.0ft"
+        // "ownship: -30.5595, 22.9375  hd=120.0°  sp=22.5m/s  alt=4500.0ft"
         // vs the freshly-reset "ownship: 0.0000, 0.0000  hd=0.0° ..."
         // Strategy: parse out lat/lon/hd/sp/alt regardless; only mark
         // valid=true when lat != 0 OR lon != 0. The reset block in
