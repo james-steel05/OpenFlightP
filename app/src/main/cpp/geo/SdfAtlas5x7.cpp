@@ -136,9 +136,12 @@ void SdfAtlas5x7::release() noexcept {
         textureId_ = 0;
     }
 #endif
-    ready_    = false;
-    haveData_ = false;
-    pixels_.clear();
+    // Keep haveData_ / pixels_ intact so the next ensureGlUploaded()
+    // after EGL context restore can re-upload the same bytes to the
+    // new textureId_. See the matching note in OwnshipIconAtlas::
+    // release() — the lifecycle here is identical (GL handle dies,
+    // CPU bytes survive, ensureGlUploaded regenerates).
+    ready_ = false;
 }
 
 } // namespace aviation::geo

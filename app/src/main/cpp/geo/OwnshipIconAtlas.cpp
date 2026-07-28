@@ -109,11 +109,18 @@ void OwnshipIconAtlas::release() noexcept {
         textureId_ = 0;
     }
 #endif
-    ready_    = false;
-    haveData_ = false;
-    width_    = 0;
-    height_   = 0;
-    pixels_.clear();
+    // We deliberately keep haveData_ / pixels_ / width_ / height_
+    // intact across release(). The EGL context that owns textureId_
+    // is about to die, but the CPU-side bytes are still valid — so
+    // after the new EGL context comes up, the next ensureGlUploaded()
+    // will regenerate textureId_ + glTexImage2D from the same bytes
+    // and the icon reappears. Clearing pixels_ here would force the
+    // JNI layer to re-push the PNG every resume cycle (slow, and the
+    // user would see the chevron disappear until the network/PNG
+    // decode round-trip completes). The pattern matches the
+    // shutdownGl->reinitGl lifecycle for renderer handles: zero the
+    // GL-side handle, leave the CPU-side data.
+    ready_ = false;
 }
 
 } // namespace aviation::geo
