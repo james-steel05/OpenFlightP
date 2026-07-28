@@ -726,6 +726,15 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         overlayHandler.removeCallbacks(overlayTick);
 
+        // Tear down the GL context cache BEFORE closing the overlay
+        // stores. The renderers' GL handles belong to the EGL context
+        // that the framework is about to destroy; calling shutdownGl
+        // here walks each renderer and zeros those handles so the
+        // next initGl re-uploads against the new EGL context. Without
+        // this call, the renderers silently keep stale handles and
+        // every frame after resume renders black.
+        nativeShutdownGl();
+
         if (binding != null && binding.mapGl != null) {
             binding.mapGl.onPause();
         }

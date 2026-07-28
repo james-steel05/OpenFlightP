@@ -446,6 +446,14 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
             return false;
         }
         glState_->tileRenderer_.attach(glState_->tileCache_);
+    } else {
+        // Re-entry after EGL context loss. shutdownGl() called
+        // tileRenderer_.attach(nullptr) (so the renderer would not
+        // touch a dead cache through its old handle), and detached
+        // the GL handles. We must re-attach the cache here so the
+        // renderer has a target to draw and the next ensureGlBuffers
+        // can re-upload against the new EGL context.
+        glState_->tileRenderer_.attach(glState_->tileCache_);
     }
 
     // Apply the pending camera values if setCamera was called before
@@ -500,6 +508,17 @@ void Engine::shutdownGl() noexcept {
     if (glState_->ownshipRenderer_ != nullptr) {
         glState_->ownshipRenderer_->detach();
     }
+    // Forget cached GL handles on the overlay renderers so the next
+    // initGl re-uploads them against the new EGL context. Without
+    // this, the renderers would silently keep stale handles from the
+    // dead context and the GL draw calls would produce a black
+    // framebuffer. See TileRenderer::detach() and the corresponding
+    // methods on the other renderers.
+    glState_->tileRenderer_.detach();
+    glState_->airspaceRenderer_.detach();
+    glState_->obstacleRenderer_.detach();
+    glState_->aerodromeRenderer_.detach();
+    glState_->navaidRenderer_.detach();
     // Step 12 (resumed) — release the ownship icon texture (also
     // GL-owned) before the EGL context goes away. The atlas is
     // by-value so the bytes survive across shutdownGl/re-initGl.

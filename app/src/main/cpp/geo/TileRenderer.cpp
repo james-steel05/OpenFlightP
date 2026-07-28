@@ -87,6 +87,24 @@ void TileRenderer::attach(TileCache* cache) noexcept {
     cache_ = cache;
 }
 
+void TileRenderer::detach() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Zero the cached GL handle integers WITHOUT calling glDelete*.
+    // The EGL context that owns these handles is about to die (the
+    // framework destroys it after MapGLSurfaceView.onPause returns),
+    // so glDelete* would either be a no-op (driver has already
+    // released the resources) or worse, log spurious errors. The
+    // integers are what ensureGlBuffers() checks for its early-return
+    // at TileRenderer.cpp:96; zeroing them forces the next initGl to
+    // re-run the full upload path against the new EGL context.
+    progId_     = 0u;
+    vaoId_      = 0u;
+    vboId_      = 0u;
+    eboId_      = 0u;
+    texUnitLoc_ = -1;
+#endif
+}
+
 #if !defined(AVIATION_HOST_BUILD)
 
 bool TileRenderer::ensureGlBuffers() noexcept {
@@ -288,14 +306,42 @@ bool TileRenderer::drawFrame(const Camera& cam) noexcept {
 
         // Map tile corners to clip space, centred on the camera.
         // ty is slippy (top-down) so the clip Y is flipped: +clip_y
-        // points up.
-        const float blx = static_cast<float>((tx       - camWx) * kClipPerWorldUnit);
-        const float bly = static_cast<float>(-(ty + tw - camWy) * kClipPerWorldUnit);
-        const float brx = static_cast<float>((tx + tw  - camWx) * kClipPerWorldUnit);
-        const float tlx = blx;
-        const float tly = static_cast<float>(-(ty       - camWy) * kClipPerWorldUnit);
-        const float trx = brx;
-        const float trY = tly;
+        // points up. Each corner is its own (x, y) — they must stay
+        // independent because the rotation block below mutates them
+        // in place. Sharing y between bl/br (or any other pair) would
+        // make the second corner use the post-rotation value of the
+        // first and produce a malformed quad (half-tile black,
+        // seams misaligned between adjacent tiles).
+        double blx = static_cast<double>((tx       - camWx) * kClipPerWorldUnit);
+        double bly = static_cast<double>(-(ty + tw - camWy) * kClipPerWorldUnit);
+        double brx = static_cast<double>((tx + tw  - camWx) * kClipPerWorldUnit);
+        double bry = static_cast<double>(-(ty + tw - camWy) * kClipPerWorldUnit);
+        double tlx = static_cast<double>((tx       - camWx) * kClipPerWorldUnit);
+        double tly = static_cast<double>(-(ty       - camWy) * kClipPerWorldUnit);
+        double trx = static_cast<double>((tx + tw  - camWx) * kClipPerWorldUnit);
+        double try_ = static_cast<double>(-(ty       - camWy) * kClipPerWorldUnit);
+
+        // Heading-up rotation around the camera origin (which is at
+        // clip (0, 0) by construction). The rotation is inlined here
+        // rather than calling cam.worldToClip() per corner because the
+        // per-corner worldCoords() calls would be wasted work — we
+        // already have camWx/camWy and only need the corner deltas.
+        // Keep this in sync with the rotation block in
+        // Camera::worldToClip so the tiles, airspaces, and obstacles
+        // rotate as a single world in heading-up mode.
+        if (cam.headingOffsetRad != 0.0) {
+            const double c = std::cos(cam.headingOffsetRad);
+            const double s = std::sin(cam.headingOffsetRad);
+            const auto rot = [&](double& x, double& y) {
+                const double rx = c * x - s * y;
+                const double ry = s * x + c * y;
+                x = rx; y = ry;
+            };
+            rot(blx, bly);
+            rot(brx, bry);
+            rot(tlx, tly);
+            rot(trx, try_);
+        }
 
         // Four corners: bl, br, tl, tr. UV mapping: with the ES 3.0
         // default (UNPACK_FLIP_Y=false), the first row of the source
@@ -313,7 +359,7 @@ bool TileRenderer::drawFrame(const Camera& cam) noexcept {
         tileVerts[i * kFloatsPerTile + 3]  = 1.0f;  // bl v (south = v=1)
 
         tileVerts[i * kFloatsPerTile + 4]  = brx;   // br x
-        tileVerts[i * kFloatsPerTile + 5]  = bly;   // br y
+        tileVerts[i * kFloatsPerTile + 5]  = bry;   // br y
         tileVerts[i * kFloatsPerTile + 6]  = 1.0f;  // br u
         tileVerts[i * kFloatsPerTile + 7]  = 1.0f;  // br v (south)
 
@@ -323,7 +369,7 @@ bool TileRenderer::drawFrame(const Camera& cam) noexcept {
         tileVerts[i * kFloatsPerTile + 11] = 0.0f;  // tl v (north = v=0)
 
         tileVerts[i * kFloatsPerTile + 12] = trx;   // tr x
-        tileVerts[i * kFloatsPerTile + 13] = trY;   // tr y
+        tileVerts[i * kFloatsPerTile + 13] = try_;  // tr y
         tileVerts[i * kFloatsPerTile + 14] = 1.0f;  // tr u
         tileVerts[i * kFloatsPerTile + 15] = 0.0f;  // tr v (north)
     }

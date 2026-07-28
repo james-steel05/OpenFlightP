@@ -38,6 +38,15 @@ public:
     // Bind (but do NOT own) the cache. Call before drawFrame.
     void attach(TileCache* cache) noexcept;
 
+    // Forget the cached GL handles (program, VAO, VBOs). Does NOT
+    // call glDelete* — the EGL context that owns those handles is
+    // about to be torn down by the framework, so the driver reclaims
+    // them implicitly. The next ensureGlBuffers() call against the
+    // re-created EGL context will re-upload from scratch because all
+    // the cached handle integers are zero. Mirrors
+    // OwnshipRenderer::detach() (Engine::shutdownGl).
+    void detach() noexcept;
+
     // Compose the next frame. Returns true on success. The draw call
     // is one batched `glDrawElements(GL_TRIANGLES, 6*N, ...)` for the
     // visible tiles; per-frame allocations are zero.
@@ -47,11 +56,12 @@ private:
 #if !defined(AVIATION_HOST_BUILD)
     bool ensureGlBuffers() noexcept;
 #endif
-    TileCache*    cache_  = nullptr;
-    std::uint32_t vaoId_  = 0;
-    std::uint32_t vboId_  = 0;
-    std::uint32_t eboId_  = 0;
-    std::uint32_t progId_ = 0;
+    TileCache*    cache_       = nullptr;
+    std::uint32_t vaoId_      = 0;
+    std::uint32_t vboId_      = 0;
+    std::uint32_t eboId_      = 0;
+    std::uint32_t progId_     = 0;
+    std::int32_t  texUnitLoc_ = -1;  // u_tex uniform location (GLint on Android)
 };
 
 } // namespace aviation::geo
