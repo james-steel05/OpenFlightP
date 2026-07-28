@@ -20,6 +20,13 @@
 
 #include "parser/OpenAirParser.hpp"
 
+#if defined(AVIATION_HOST_BUILD)
+#include "test_helpers.hpp"
+#endif
+#if !defined(AVIATION_HOST_BUILD)
+#include <android/log.h>
+#endif
+
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -186,6 +193,12 @@ std::vector<Airspace> OpenAirParser::parseString(const std::string& text) noexce
     std::string line;
     line.reserve(kLineBufBytes);
     std::size_t pos = 0;
+
+    // DEBUG: log first 80 chars to diagnose empty-parse issues
+    __android_log_print(ANDROID_LOG_INFO, "OpenAirParser",
+                        "parseString ENTRY: %zu bytes, first 80: '%.*s'",
+                        text.size(), 80, text.data());
+
     // Bounded by text.size() and kMaxAirspaces (DO-178C §3.2). The
     // `pos < text.size()` guard avoids an infinite loop when the
     // input string is empty or ends without a trailing '\n' (a
@@ -231,6 +244,9 @@ std::vector<Airspace> OpenAirParser::parseString(const std::string& text) noexce
     if (!cur.name.empty() || cur.classCode != '\0') {
         if (out.size() < kMaxAirspaces) out.push_back(std::move(cur));
     }
+
+    __android_log_print(ANDROID_LOG_INFO, "OpenAirParser",
+                        "parseString EXIT: %zu airspaces parsed", out.size());
     return out;
 }
 

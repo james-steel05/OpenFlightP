@@ -1,28 +1,37 @@
-// OwnshipRenderer.hpp — Step 12 (resumed)
+// OwnshipRenderer.hpp — Step 12 (resumed, textured)
 //
-// Renders the ownship position + heading on the moving map as a small
-// white diamond with a black outline and a small black forward pip.
-// Procedural mesh — no texture, no PNG. One glDrawArrays per frame.
+// Renders the ownship position + heading on the moving map as a
+// textured quad sampled from a pre-loaded PNG icon. The geometry
+// is a single static quad (4 verts, GL_TRIANGLE_STRIP) — the only
+// per-frame work is two uniform updates (u_screenPos, u_headingRad)
+// and one glDrawArrays. The 48x48 px on-screen size is enforced by
+// the vertex shader's scale of the unit quad by kHalfWidthPx (24 px
+// half-width = 48 px total).
 //
-// Per-frame zero allocations: the 21-vertex VBO is pre-built at
-// `ensureGlBuffers()` time from the fixed `kVertCount` and `kFloatCount`
-// constants below.
+// Coordinate convention (same as the previous rhombus):
+//   * The VBO is in unit-quad local space with vertices in [-1, +1]
+//     and Y-down. The local +Y axis points DOWN (so a positive
+//     rotation in this convention is a CW visual rotation in pixel
+//     space, which is the "north = up, east = right" map convention).
+//   * `u_screenPos` and the scaled rotation are added in pixel space
+//     (origin top-left, Y down).
+//   * The vertex shader converts pixel space to NDC at the end,
+//     negating Y because pixel Y is down and NDC Y is up.
 //
-// The diamond rotates to face the aircraft's heading. In NORTH-UP mode
-// the world is not rotated, so the diamond applies `-headingDeg` (the
-// sign negation converts GL clip-space Y-up to screen-space Y-down). In
-// HEADING-UP mode the world has been pre-rotated by `cam.headingOffsetRad`,
-// so `drawFrame` subtracts that offset from the rotation so the diamond
-// stays nose-up in screen coordinates.
+// Rotation: the icon's "nose" should be at the +Y end of the local
+// quad (i.e. the v_local=+1 edge), so a heading of 0 (north) draws
+// the icon with the nose pointing to the top of the screen. The
+// vertex shader applies the rotation directly; the C++ side computes
+// `headingRad = (ownshipDeg - worldDeg) * π/180` so the icon stays
+// axis-aligned with the aircraft regardless of NorthUp/HeadingUp.
 //
-// GL is gated behind `AVIATION_HOST_BUILD` so the host build links
-// without <GLES3/gl3.h> — the GL body is compiled out and `drawFrame`
-// returns false on host. The VBO contents and the rotation math are
-// still testable on host via the public `vertexBuf_` member.
+// allocCount=0 contract: the 4-vert VBO is pre-uploaded at
+// `ensureGlBuffers()` and never re-uploaded. The texture is owned
+// by the OwnshipIconAtlas and uploaded lazily on the first frame.
+// `drawFrame` does no heap traffic.
 
 #pragma once
 
-#include <array>
 #include <cstdint>
 
 #include "geo/Camera.hpp"
@@ -34,6 +43,8 @@
 
 namespace aviation::geo {
 
+class OwnshipIconAtlas;
+
 class OwnshipRenderer {
 public:
     OwnshipRenderer() = default;
@@ -43,44 +54,39 @@ public:
 
     // ---- Sizing constants (px) -----------------------------------------
 
-    // Half-width of the diamond in pixels. 14.0f -> 28 px wide at 1x.
-    static constexpr float kHalfWidthPx   = 14.0f;
-
-    // Half-thickness of the black outline in pixels. The outline is
-    // four thin triangles offset outward by this amount on each edge.
-    static constexpr float kOutlineHalfPx = 0.75f;
-
-    // Forward pip as a fraction of the half-width. 0.25 -> pip is
-    // ~3.5 px in unit-diamond space, scaled to 3.5 * kHalfWidthPx in
-    // screen space.
-    static constexpr float kPipFraction   = 0.25f;
-
-    // ---- Role constants (per-vertex `a_role` attribute) -----------------
-
-    // Each vertex is (x, y, role). Three named roles, with gaps so
-    // accidental fractional values fall unambiguously into one bucket:
-    //   role < 0.25 -> fill
-    //   role > 0.25 && < 0.75 -> outline
-    //   role > 0.75 -> pip
-    static constexpr float kRoleFill    = 0.0f;
-    static constexpr float kRoleOutline = 0.5f;
-    static constexpr float kRolePip     = 1.0f;
+    // Half-width of the icon in pixels. 24.0f -> 48 px wide at 1x.
+    // The icon is rendered as a 48x48 px texture-mapped quad, so the
+    // on-screen footprint is constant regardless of map zoom level.
+    static constexpr float kHalfWidthPx = 24.0f;
 
     // ---- VBO layout -----------------------------------------------------
 
-    // 21 vertices total:
-    //   6 fill  (2 triangles)
-    //   12 outline (4 degenerate-strip triangles, one per rhombus edge)
-    //   3 pip   (1 triangle near the nose)
-    // Each vertex: 2 floats (x, y) + 1 float (role) = 3 floats.
-    static constexpr std::uint32_t kVertCount  = 21;
-    static constexpr std::uint32_t kFloatCount = kVertCount * 3;
+    // 4 vertices (a quad), 4 floats per vertex: (x, y, u, v).
+    // Local +Y is DOWN (matches the rhombus convention). The icon's
+    // nose is at v_local.y = +1 (the +Y edge of the quad), so the
+    // v-uv mapping is (0, 0) at the bottom-left of the icon and
+    // (1, 1) at the top-right of the icon. PngDecoder's
+    // decode returns pixels in row-major top-to-bottom order, so
+    // the v-uv is inverted relative to GL's (0, 0) = bottom-left
+    // UV convention: v = 0 maps to the BOTTOM of the texture (i.e.
+    // the LAST decoded row), v = 1 maps to the TOP (the FIRST
+    // decoded row). This way the icon is right-side up on screen
+    // without needing a Y-flip in the shader.
+    static constexpr std::uint32_t kVertCount  = 4;
+    static constexpr std::uint32_t kFloatCount = kVertCount * 4;
 
     // ---- Public surface -------------------------------------------------
 
-    // Non-owning pointer. Renderer snapshots from store, never writes.
+    // Non-owning pointer to the ownship store. Renderer snapshots
+    // from store, never writes.
     void attach(const OwnshipStore* store) noexcept;
     void detach() noexcept;
+
+    // Non-owning pointer to the icon texture atlas. Must be set
+    // before drawFrame() will produce pixels. The atlas may be
+    // loaded before or after ensureGlBuffers() — the draw path
+    // skips until both are ready.
+    void attachIconAtlas(OwnshipIconAtlas* atlas) noexcept;
 
     // Compile shader + upload VBO. No-op (returns true) under
     // AVIATION_HOST_BUILD so the host build can exercise the public
@@ -88,39 +94,36 @@ public:
     bool ensureGlBuffers() noexcept;
 
     // Project ownship to screen via cam.worldToScreen. Skip if
-    // off-screen or ownship invalid. Apply headingDeg minus
-    // cam.headingOffsetRad so the diamond's nose faces the aircraft's
-    // intrinsic heading regardless of NORTH-UP / HEADING-UP mode.
-    // Returns true if a draw call was issued.
+    // off-screen, ownship invalid, icon atlas missing, or texture
+    // not yet uploaded. Apply (ownshipDeg - worldDeg) * π/180 so
+    // the icon's nose faces the aircraft's intrinsic heading
+    // regardless of NorthUp / HeadingUp mode. Returns true if a
+    // draw call was issued.
     bool drawFrame(const Camera& cam, const OwnshipState& ownship,
                    std::uint32_t viewportW, std::uint32_t viewportH) noexcept;
 
     // ---- Host-testable state -------------------------------------------
 
     // VBO contents in host-readable form. Populated by ensureGlBuffers()
-    // and never modified afterward. Tests assert role distribution and
-    // vertex coordinates against this buffer.
-    std::array<float, kFloatCount> vertexBuf_{};
+    // and never modified afterward. Tests assert the (x, y, u, v)
+    // layout against this buffer.
+    float vertexBuf_[kFloatCount] = {};
 
 private:
-    const OwnshipStore* store_ = nullptr;
+    const OwnshipStore*  store_    = nullptr;
+    OwnshipIconAtlas*    iconAtlas_ = nullptr;
 
 #if !defined(AVIATION_HOST_BUILD)
-    GLuint program_   = 0;
-    GLuint vbo_       = 0;
-    GLint  a_posLoc_  = -1;
-    GLint  a_roleLoc_ = -1;
+    GLuint program_ = 0;
+    GLuint vbo_     = 0;
+    GLint  a_posLoc_    = -1;
+    GLint  a_uvLoc_     = -1;
     GLint  u_screenPosLoc_   = -1;
+    GLint  u_viewportLoc_    = -1;
     GLint  u_sizeLoc_        = -1;
     GLint  u_headingRadLoc_  = -1;
-    GLint  u_fillColorLoc_   = -1;
-    GLint  u_strokeColorLoc_ = -1;
+    GLint  u_texLoc_         = -1;
 #endif
-
-    // Cached color uniforms (host-testable). Set once at
-    // ensureGlBuffers() — fully opaque white fill, opaque black outline.
-    float fillColor_[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
-    float strokeColor_[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 };
 
 static_assert(sizeof(OwnshipRenderer::vertexBuf_)

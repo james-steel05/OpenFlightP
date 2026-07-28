@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    One waypoint row in the editor — index, lat/lon readout, X to
+    remove. The X is a separate tap target so the row body is
+    reserved for future "tap to re-pick" affordance.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="48dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:layout_marginTop="6dp"
+    android:paddingStart="12dp"
+    android:paddingEnd="6dp"
+    android:background="@drawable/fp_text_field_bg">
+
+    <TextView
+        android:id="@+id/fp_wp_index"
+        android:layout_width="28dp"
+        android:layout_height="wrap_content"
+        android:textColor="#FFFF33BB"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/fp_wp_value"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="4dp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/fp_wp_remove"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:gravity="center"
+        android:text="✕"
+        android:textColor="#FFCCCCCC"
+        android:textSize="18sp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="Remove waypoint" />
+</LinearLayout>

@@ -20,6 +20,13 @@
 #include <png.h>
 #include <jpeglib.h>
 
+#if defined(AVIATION_HOST_BUILD)
+#include "test_helpers.hpp"
+#endif
+#if !defined(AVIATION_HOST_BUILD)
+#include <android/log.h>
+#endif
+
 namespace aviation::geo {
 
 namespace {
@@ -91,9 +98,13 @@ bool PngDecoder::decodePng(const std::uint8_t* bytes, std::size_t len,
     PngErrorCtx errCtx;
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING,
                                              &errCtx, pngError, pngWarning);
-    if (png == nullptr) return false;
+    if (png == nullptr) {
+        __android_log_print(ANDROID_LOG_ERROR, "PngDecoder", "decodePng: png_create_read_struct FAILED");
+        return false;
+    }
     png_infop info = png_create_info_struct(png);
     if (info == nullptr) {
+        __android_log_print(ANDROID_LOG_ERROR, "PngDecoder", "decodePng: png_create_info_struct FAILED");
         png_destroy_read_struct(&png, nullptr, nullptr);
         return false;
     }
@@ -140,12 +151,16 @@ bool PngDecoder::decodePng(const std::uint8_t* bytes, std::size_t len,
     widthOut  = static_cast<std::uint32_t>(png_get_image_width(png, info));
     heightOut = static_cast<std::uint32_t>(png_get_image_height(png, info));
     const std::size_t rowBytes = static_cast<std::size_t>(png_get_rowbytes(png, info));
+    // Guard: rowBytes must be at least widthOut * 4 for 8-bit RGBA.
     if (widthOut == 0 || heightOut == 0 ||
         rowBytes < widthOut * 4u) {
         png_destroy_read_struct(&png, &info, nullptr);
         return false;
     }
-    rgbaOut.assign(static_cast<std::size_t>(widthOut) * heightOut * 4u, 0);
+    // Allocate EXACTLY rowBytes * heightOut (libpng pads rows; we must
+    // match what png_read_image writes, NOT widthOut * 4, to avoid a
+    // heap buffer overflow when rowBytes > widthOut * 4).
+    rgbaOut.assign(rowBytes * heightOut, 0);
     std::vector<png_bytep> rowPtrs(heightOut);
     for (std::uint32_t y = 0; y < heightOut; ++y) {
         rowPtrs[y] = rgbaOut.data() + static_cast<std::size_t>(y) * rowBytes;

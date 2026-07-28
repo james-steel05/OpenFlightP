@@ -35,8 +35,8 @@
 #include <vector>
 
 #include "geo/Camera.hpp"
-#include "geo/ObstacleLabelAtlas.hpp"
 #include "geo/ObstacleStore.hpp"
+#include "geo/SdfAtlas5x7.hpp"
 
 namespace aviation::geo {
 
@@ -51,6 +51,19 @@ public:
     // Bind (do not own) the store. Call before drawFrame.
     void attach(ObstacleStore* store) noexcept;
 
+    // Bind (do not own) the shared SDF label atlas. Same contract as
+    // AerodromeRenderer::attachSdfAtlas / NavaidRenderer::attachSdfAtlas.
+    void attachSdfAtlas(SdfAtlas5x7* atlas) noexcept;
+
+    // Forget the cached GL handles (dot program/VAO/VBO + label
+    // program/VAO/VBO). See TileRenderer::detach() — the EGL context
+    // is about to die and glDelete* is unsafe. ObstacleRenderer keeps
+    // its handles in a function-local static (one instance per Engine)
+    // so detach() delegates to that static. ensureGlResources()'s
+    // early-return at line 331 will then re-upload against the new
+    // EGL context.
+    void detach() noexcept;
+
     // One-frame draw. Returns true on success. On host: returns true
     // (no real GL, but the zoom-cull + cap logic runs and updates
     // lastVisibleCount_).
@@ -62,12 +75,12 @@ public:
 private:
 #if !defined(AVIATION_HOST_BUILD)
     bool ensureGlResources() noexcept;
-    void drawDots(const Camera& camera, std::size_t n) noexcept;
-    void drawLabels(const Camera& camera, std::size_t n) noexcept;
+    void drawDots(const Camera& camera, std::size_t n, bool debug) noexcept;
+    void drawLabels(const Camera& camera, std::size_t n, bool debug) noexcept;
 #endif
 
     ObstacleStore*       store_            = nullptr;
-    ObstacleLabelAtlas   atlas_{};
+    SdfAtlas5x7*         sdfAtlas_         = nullptr;
     std::uint32_t        lastVisibleCount_ = 0;
     std::vector<std::uint32_t> ids_;      // reserved to kMaxVisibleObstacles
 };

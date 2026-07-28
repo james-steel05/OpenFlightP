@@ -18,6 +18,8 @@ RenderContext::~RenderContext() noexcept {
     shutdown();
 }
 
+#include <android/log.h>
+
 bool RenderContext::init(std::uint32_t width, std::uint32_t height,
                          ANativeWindow* nativeWindow) noexcept {
     if (isValid()) return true; // idempotent
@@ -27,15 +29,23 @@ bool RenderContext::init(std::uint32_t width, std::uint32_t height,
 
     display_ = reinterpret_cast<std::uintptr_t>(eglGetDisplay(
         EGL_DEFAULT_DISPLAY));
-    if (display_ == 0) return false;
+    if (display_ == 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                            "RenderContext::init: eglGetDisplay==0");
+        return false;
+    }
     EGLDisplay dpy = reinterpret_cast<EGLDisplay>(display_);
 
     EGLint major = 0, minor = 0;
-    if (!eglInitialize(dpy, &major, &minor)) return false;
+    if (!eglInitialize(dpy, &major, &minor)) {
+        __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                            "RenderContext::init: eglInitialize failed");
+        return false;
+    }
 
     const EGLint configAttribs[] = {
         EGL_SURFACE_TYPE,
-        (nativeWindow != nullptr) ? EGL_WINDOW_BIT : EGL_PBUFFER_BIT,
+        EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
         EGL_ALPHA_SIZE, 8,
@@ -46,36 +56,51 @@ bool RenderContext::init(std::uint32_t width, std::uint32_t height,
     EGLint numConfigs = 0;
     if (!eglChooseConfig(dpy, configAttribs, &cfg, 1, &numConfigs) ||
         numConfigs < 1) {
+        __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                            "RenderContext::init: eglChooseConfig failed numConfigs=%d",
+                            numConfigs);
         return false;
     }
     config_ = reinterpret_cast<std::uintptr_t>(cfg);
 
-    if (nativeWindow != nullptr) {
-        surface_ = reinterpret_cast<std::uintptr_t>(
-            eglCreateWindowSurface(dpy, cfg, nativeWindow, nullptr));
-    } else {
-        const EGLint pbufferAttribs[] = {
-            EGL_WIDTH,  static_cast<EGLint>(width),
-            EGL_HEIGHT, static_cast<EGLint>(height),
-            EGL_NONE
-        };
-        surface_ = reinterpret_cast<std::uintptr_t>(
-            eglCreatePbufferSurface(dpy, cfg, pbufferAttribs));
+    // GLSurfaceView already owns the EGL context and window surface (set up
+    // internally before our Renderer.onSurfaceCreated callback fires). Do
+    // NOT create a second context + surface on the same window — that fails
+    // with "native_window_api_connect failed (already connected to another
+    // API?)". Instead, query the already-current context + surface via
+    // eglGetCurrentContext / eglGetCurrentSurface and adopt them.
+    // NOTE: this only works because we run ON the GL thread (the
+    // GLSurfaceView GL thread). If init is called from any other thread,
+    // eglGetCurrentContext would be EGL_NO_CONTEXT.
+    const EGLContext eglCtx = eglGetCurrentContext();
+    const EGLSurface eglSurf = eglGetCurrentSurface(EGL_DRAW);
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngineJNI",
+                        "RenderContext::init: adopted existing EGL ctx=%p surf=%p",
+                        (void*)eglCtx, (void*)eglSurf);
+    if (eglCtx == EGL_NO_CONTEXT || eglSurf == EGL_NO_SURFACE) {
+        __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                            "RenderContext::init: no current EGL context/surface — "
+                            "isValid() will be false; tick() will no-op until "
+                            "GLSurfaceView re-creates its context");
+        // Do NOT mark display_/config_ as valid — we have no usable context.
+        eglTerminate(dpy);
+        display_ = 0;
+        config_ = 0;
+        return false;
     }
-    if (surface_ == 0) return false;
+    display_  = reinterpret_cast<std::uintptr_t>(dpy);
+    config_   = reinterpret_cast<std::uintptr_t>(cfg);
+    context_  = reinterpret_cast<std::uintptr_t>(eglCtx);
+    surface_  = reinterpret_cast<std::uintptr_t>(eglSurf);
+    borrowed_ = true;
 
-    const EGLint contextAttribs[] = {
-        EGL_CONTEXT_CLIENT_VERSION, 3,
-        EGL_NONE
-    };
-    context_ = reinterpret_cast<std::uintptr_t>(
-        eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, contextAttribs));
-    if (context_ == 0) return false;
-
-    if (!eglMakeCurrent(dpy,
-                        reinterpret_cast<EGLSurface>(surface_),
-                        reinterpret_cast<EGLSurface>(surface_),
-                        reinterpret_cast<EGLContext>(context_))) {
+    // GLSurfaceView's internal EGL context is already current on this
+    // thread, so eglMakeCurrent is a no-op (but we call it anyway to
+    // be safe and to set our instance as current for potential sub-calls).
+    if (!eglMakeCurrent(dpy, eglSurf, eglSurf, eglCtx)) {
+        __android_log_print(ANDROID_LOG_ERROR, "AviationEngineJNI",
+                            "RenderContext::init: eglMakeCurrent failed");
+        shutdown();
         return false;
     }
     return true;
@@ -100,17 +125,20 @@ bool RenderContext::swap() noexcept {
 void RenderContext::shutdown() noexcept {
     if (display_ == 0) return;
     EGLDisplay dpy = reinterpret_cast<EGLDisplay>(display_);
-    if (context_ != 0) {
+    if (context_ != 0 && !borrowed_) {
         eglDestroyContext(dpy, reinterpret_cast<EGLContext>(context_));
         context_ = 0;
     }
-    if (surface_ != 0) {
+    if (surface_ != 0 && !borrowed_) {
         eglDestroySurface(dpy, reinterpret_cast<EGLSurface>(surface_));
         surface_ = 0;
     }
-    eglTerminate(dpy);
+    if (!borrowed_) {
+        eglTerminate(dpy);
+    }
     display_ = 0;
     config_  = 0;
+    borrowed_ = false;
 }
 
 } // namespace aviation::core

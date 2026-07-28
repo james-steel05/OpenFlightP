@@ -1,6 +1,8 @@
 // ObstacleLabelAtlas.cpp — pre-baked 16x16 ASCII glyph atlas (Step 10)
+//                        real 5x7 bitmap rasterizer (Step 10 follow-up)
 
 #include "geo/ObstacleLabelAtlas.hpp"
+#include "geo/Glyph5x7.hpp"
 
 #include <cctype>
 #include <cstring>
@@ -27,51 +29,6 @@ std::uint8_t ObstacleLabelAtlas::glyphIndex(char c) noexcept {
 #include <GLES3/gl3.h>
 #endif
 
-#if !defined(AVIATION_HOST_BUILD)
-namespace {
-
-// Build a tiny placeholder 256x256 RGBA atlas: glyph cells are filled
-// white-on-transparent. The full BDF-style rasterizer is deferred —
-// the immediate goal is to exercise the per-frame label draw path
-// end-to-end (per-vertex UV offset + sampler). A follow-up task can
-// replace this stub bitmap with a real rasterizer.
-void buildPlaceholderAtlas(std::uint8_t* out256x256x4) noexcept {
-    // Start fully transparent.
-    std::memset(out256x256x4, 0,
-                ObstacleLabelAtlas::kAtlasSizePx *
-                ObstacleLabelAtlas::kAtlasSizePx * 4);
-    // Fill each glyph cell with a faint white outline so the user
-    // sees SOMETHING on screen. 16 px cells, 256 / 16 = 16 cells
-    // per axis.
-    for (std::uint32_t cy = 0; cy < 16; ++cy) {
-        for (std::uint32_t cx = 0; cx < 16; ++cx) {
-            const std::uint32_t x0 = cx * ObstacleLabelAtlas::kGlyphSizePx;
-            const std::uint32_t y0 = cy * ObstacleLabelAtlas::kGlyphSizePx;
-            // Outline (1-px border) so each cell is visible.
-            for (std::uint32_t py = 0;
-                 py < ObstacleLabelAtlas::kGlyphSizePx; ++py) {
-                for (std::uint32_t px = 0;
-                     px < ObstacleLabelAtlas::kGlyphSizePx; ++px) {
-                    const bool edge =
-                        (px == 0 || px == ObstacleLabelAtlas::kGlyphSizePx - 1 ||
-                         py == 0 || py == ObstacleLabelAtlas::kGlyphSizePx - 1);
-                    if (!edge) continue;
-                    const std::uint32_t idx =
-                        4 * ((y0 + py) * ObstacleLabelAtlas::kAtlasSizePx +
-                             (x0 + px));
-                    out256x256x4[idx + 0] = 255;
-                    out256x256x4[idx + 1] = 255;
-                    out256x256x4[idx + 2] = 255;
-                    out256x256x4[idx + 3] = 255;
-                }
-            }
-        }
-    }
-}
-
-} // namespace
-#endif
-
 bool ObstacleLabelAtlas::init() noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     // Idempotent: if we already built the texture, nothing to do.
@@ -94,9 +51,60 @@ bool ObstacleLabelAtlas::init() noexcept {
     (void)colorLoc_;
     (void)samplerLoc_;
 
+    // Step 10 follow-up: bake a real 5x7 ASCII font into the atlas via
+    // Glyph5x7::rasterizeAll. The placeholder boxes (outlined 16x16
+    // cells) were disabled here because users saw them as "strings of
+    // black boxes" at high zoom. The 5x7 rasterizer is a header-only
+    // constexpr helper — no vendored deps, no font subsetting.
     std::uint8_t pixels[ObstacleLabelAtlas::kAtlasSizePx *
                         ObstacleLabelAtlas::kAtlasSizePx * 4];
-    buildPlaceholderAtlas(pixels);
+    rasterizeAll(pixels);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+                 static_cast<GLsizei>(ObstacleLabelAtlas::kAtlasSizePx),
+                 static_cast<GLsizei>(ObstacleLabelAtlas::kAtlasSizePx),
+                 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    ready_ = true;
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool ObstacleLabelAtlas::initOutlined() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // Idempotent: same handle, different content. If we already
+    // baked the outlined variant, nothing to do.
+    if (ready_) return true;
+    if (textureId_ != 0u) {
+        // An init() may have run first (white-on-transparent) — we
+        // need to re-bake the texture with the outline. Delete the
+        // old handle and re-upload.
+        glDeleteTextures(1, &textureId_);
+        textureId_ = 0;
+    }
+    glGenTextures(1, &textureId_);
+    if (textureId_ == 0u) return false;
+    glBindTexture(GL_TEXTURE_2D, textureId_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
+
+    (void)programId_;
+    (void)colorLoc_;
+    (void)samplerLoc_;
+
+    // Bake the 5x7 font with a 1-px black outline. White interior
+    // sits on top of the black ring so the glyph silhouette matches
+    // the original (non-dilated) shape. See Glyph5x7::rasterizeAllOutlined
+    // for the two-pass algorithm.
+    std::uint8_t pixels[ObstacleLabelAtlas::kAtlasSizePx *
+                        ObstacleLabelAtlas::kAtlasSizePx * 4];
+    rasterizeAllOutlined(pixels,
+                         Rgba8{255, 255, 255, 255},  // foreground
+                         Rgba8{0,   0,   0,   255}); // outline
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
                  static_cast<GLsizei>(ObstacleLabelAtlas::kAtlasSizePx),
                  static_cast<GLsizei>(ObstacleLabelAtlas::kAtlasSizePx),

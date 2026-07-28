@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Pink primary button background for the "+ New flight plan"
+    action. Matches the engine's flight-plan line colour so the
+    visual identity is consistent.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FFFF33BB" />
+    <corners android:radius="6dp" />
+</shape>

@@ -1,192 +1,123 @@
-// OwnshipRenderer.cpp — Step 12 (resumed)
+// OwnshipRenderer.cpp — Step 12 (resumed, textured)
 //
-// Implementation: a procedural rhombus mesh built once at
-// ensureGlBuffers() and emitted per frame as a single
-// glDrawArrays(GL_TRIANGLES, 0, 21) call.
+// Implementation: a 4-vert textured quad (GL_TRIANGLE_STRIP) sampled
+// from a pre-loaded OwnshipIconAtlas texture. One glDrawArrays per
+// frame, no per-frame allocation.
 //
-// Local space: x, y in [-1, +1]. The "nose" is at (0, -1) — the top
-// of the diamond. The vertex shader applies a uniform screen-position
-// translation, a uniform scale (kHalfWidthPx), and a uniform rotation
-// (u_headingRad, sign-flipped at the call site to convert GL clip-space
-// Y-up to screen-space Y-down).
+// Local space: x, y in [-1, +1] with Y-down. The vertex shader
+// applies a uniform screen-position offset (PIXEL space, origin
+// top-left, Y down), a uniform rotation in the local Y-down
+// convention, a uniform scale (kHalfWidthPx), then converts the
+// resulting pixel-space position to NDC. The conversion negates Y
+// because NDC Y is up while pixel Y is down.
+//
+// UV convention: the icon's nose (top of the airplane) is at the
+// +Y edge of the local quad (v_local.y = +1). PngDecoder returns
+// pixels in row-major top-to-bottom order, so the v-uv is
+// inverted: v=0 maps to the BOTTOM of the texture (last decoded
+// row), v=1 maps to the TOP (first decoded row). This keeps the
+// icon right-side up on screen without a Y-flip in the shader.
 //
 // GL body is gated by AVIATION_HOST_BUILD. On host, ensureGlBuffers()
-// populates vertexBuf_ and returns true; drawFrame() projects + checks
-// on-screen and returns true/false with no GL calls.
+// populates vertexBuf_ and returns true; drawFrame() returns false
+// with no GL calls.
 
 #include "geo/OwnshipRenderer.hpp"
 
+#include "geo/OwnshipIconAtlas.hpp"
+
 #include <cmath>
 #include <cstddef>
+#if !defined(AVIATION_HOST_BUILD)
+#include <chrono>
+#include <cstdint>
+#endif
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <GLES3/gl3.h>
+#include <android/log.h>
 #endif
 
 namespace aviation::geo {
 
 namespace {
 
-// Vertices of the rhombus in unit-diamond local space.
-//   nose  = ( 0, -1)   top point (heading direction)
-//   tail  = ( 0, +1)   bottom point
-//   left  = (-1,  0)
-//   right = (+1,  0)
-constexpr float kNoseX  =  0.0f,  kNoseY  = -1.0f;
-constexpr float kTailX  =  0.0f,  kTailY  =  1.0f;
-constexpr float kLeftX  = -1.0f,  kLeftY  =  0.0f;
-constexpr float kRightX =  1.0f,  kRightY =  0.0f;
-
-// Normal direction of a rhombus edge, unit-length, pointing OUTWARD.
-// Used to push the outline triangles outward by kOutlineHalfPx (in
-// unit-diamond local space — the vertex shader scales by kHalfWidthPx).
+// Build the 4-vertex VBO into `buf`. Layout (per vertex):
+//   [0..1]   x, y    (unit-quad local, Y-down)
+//   [2..3]   u, v    (texture UV, GL bottom-left origin)
+//   [4..5]   _pad, _pad  (8-byte alignment so 4 floats = 16 bytes/vert;
+//                          not used by the shader but the stride is
+//                          declared as 4 floats for simplicity)
 //
-//   edge_top   = (tail -> right) -> normal (+x +y),  unit / sqrt(2)
-//   edge_right = (right -> nose)  -> normal (+x -y)
-//   edge_bot   = (nose  -> left)  -> normal (-x -y)
-//   edge_left  = (left  -> tail)  -> normal (-x +y)
+// The 4 verts form a GL_TRIANGLE_STRIP in this order:
+//   v0: (-1, -1)  uv (0, 0)  -> bottom-left of icon
+//   v1: (+1, -1)  uv (1, 0)  -> bottom-right
+//   v2: (-1, +1)  uv (0, 1)  -> top-left
+//   v3: (+1, +1)  uv (1, 1)  -> top-right
 //
-// All four edges are symmetric: outward normal is (+/-1, +/-1) / sqrt(2).
-constexpr float kNormalLen = 0.7071067811865475f; // 1/sqrt(2)
-
-// Build the 21-vertex VBO into `buf`. Layout:
-//   [ 0.. 5]  fill     (6 verts, 2 tris:  left-tail-right, right-tail-nose)
-//   [ 6..17]  outline  (12 verts, 4 tris: one per rhombus edge, 3 verts each)
-//   [18..20]  pip      (3 verts, 1 tri)
-//
-// Each entry is 3 floats: (x, y, role).
-//
-// The outline tris are 2-vertex-thick strips offset by
-// kOutlineHalfPx/kHalfWidthPx (unit-diamond local) so the resulting
-// outline in screen space is kOutlineHalfPx * 2 = 1.5 px thick.
-void buildVertexBuffer(std::array<float, OwnshipRenderer::kFloatCount>& buf) noexcept {
-    std::size_t i = 0;
-    auto put = [&](float x, float y, float role) {
-        buf[i++] = x;
-        buf[i++] = y;
-        buf[i++] = role;
+// The "nose" of the icon is at v_local.y = +1 (the top edge of the
+// quad in local Y-down space, which is the TOP of the screen after
+// the vertex shader's pixel-to-NDC conversion).
+void buildVertexBuffer(float* buf) noexcept {
+    auto put = [&](std::size_t i, float x, float y, float u, float v) {
+        buf[i + 0] = x;
+        buf[i + 1] = y;
+        buf[i + 2] = u;
+        buf[i + 3] = v;
     };
-
-    // -- Fill: 2 triangles covering the rhombus interior --
-    // tri a: left, tail, right
-    put(kLeftX,  kLeftY,  OwnshipRenderer::kRoleFill);
-    put(kTailX,  kTailY,  OwnshipRenderer::kRoleFill);
-    put(kRightX, kRightY, OwnshipRenderer::kRoleFill);
-    // tri b: right, tail (already added above? no — each vertex is
-    // independent in the VBO; no sharing). tri b: right, nose, left
-    put(kRightX, kRightY, OwnshipRenderer::kRoleFill);
-    put(kNoseX,  kNoseY,  OwnshipRenderer::kRoleFill);
-    put(kLeftX,  kLeftY,  OwnshipRenderer::kRoleFill);
-
-    // -- Outline: 4 thin triangles, one per rhombus edge --
-    // For each edge (A, B), build a degenerate strip triangle with
-    //   v0 = A,                 role = outline
-    //   v1 = B,                 role = outline
-    //   v2 = A + outward_normal * thickness, role = outline
-    // which renders as a thin line on the outer side of the edge.
-    //
-    // The vertex shader's "screen thickness" is kOutlineHalfPx
-    // (since the local offset is kOutlineHalfPx/kHalfWidthPx in
-    // unit-diamond space and the vertex shader multiplies by
-    // kHalfWidthPx). So the actual outline thickness in screen px
-    // is kOutlineHalfPx * 2 = 1.5 px (offset of 0.75 px outward from
-    // the edge, then the triangle's other edge is the rhombus edge
-    // itself).
-    //
-    // Edge 1: tail -> right (outward normal: +x +y)
-    {
-        const float t = OwnshipRenderer::kOutlineHalfPx / OwnshipRenderer::kHalfWidthPx;
-        const float nx =  kNormalLen * t;
-        const float ny =  kNormalLen * t;
-        put(kTailX,        kTailY,        OwnshipRenderer::kRoleOutline);
-        put(kRightX,       kRightY,       OwnshipRenderer::kRoleOutline);
-        put(kTailX + nx,   kTailY + ny,   OwnshipRenderer::kRoleOutline);
-    }
-    // Edge 2: right -> nose (outward normal: +x -y)
-    {
-        const float t = OwnshipRenderer::kOutlineHalfPx / OwnshipRenderer::kHalfWidthPx;
-        const float nx =  kNormalLen * t;
-        const float ny = -kNormalLen * t;
-        put(kRightX,        kRightY,        OwnshipRenderer::kRoleOutline);
-        put(kNoseX,         kNoseY,         OwnshipRenderer::kRoleOutline);
-        put(kRightX + nx,   kRightY + ny,   OwnshipRenderer::kRoleOutline);
-    }
-    // Edge 3: nose -> left (outward normal: -x -y)
-    {
-        const float t = OwnshipRenderer::kOutlineHalfPx / OwnshipRenderer::kHalfWidthPx;
-        const float nx = -kNormalLen * t;
-        const float ny = -kNormalLen * t;
-        put(kNoseX,        kNoseY,         OwnshipRenderer::kRoleOutline);
-        put(kLeftX,        kLeftY,         OwnshipRenderer::kRoleOutline);
-        put(kNoseX + nx,   kNoseY + ny,    OwnshipRenderer::kRoleOutline);
-    }
-    // Edge 4: left -> tail (outward normal: -x +y)
-    {
-        const float t = OwnshipRenderer::kOutlineHalfPx / OwnshipRenderer::kHalfWidthPx;
-        const float nx = -kNormalLen * t;
-        const float ny =  kNormalLen * t;
-        put(kLeftX,        kLeftY,         OwnshipRenderer::kRoleOutline);
-        put(kTailX,        kTailY,         OwnshipRenderer::kRoleOutline);
-        put(kLeftX + nx,   kLeftY + ny,    OwnshipRenderer::kRoleOutline);
-    }
-    // -- End outline (4 tris, 12 verts) --
-
-    // -- Pip: 1 triangle near the nose, pointing forward --
-    // A small triangle in the upper half of the diamond, centred on
-    // the line from centroid to nose. Width = kPipFraction, height =
-    // kPipFraction.
-    {
-        const float pf = OwnshipRenderer::kPipFraction;
-        // Centroid is at (0, 0). Midpoint between centroid and nose
-        // is (0, -pf/2). Triangle is a thin forward-pointing arrowhead
-        // at (0, -pf).
-        const float px0 = -pf * 0.5f, py0 = -pf * 0.5f;  // back-left
-        const float px1 =  pf * 0.5f, py1 = -pf * 0.5f;  // back-right
-        const float px2 =  0.0f,      py2 = -pf;          // nose (forward)
-        put(px0, py0, OwnshipRenderer::kRolePip);
-        put(px1, py1, OwnshipRenderer::kRolePip);
-        put(px2, py2, OwnshipRenderer::kRolePip);
-    }
+    put( 0, -1.0f, -1.0f, 0.0f, 0.0f);
+    put( 4,  1.0f, -1.0f, 1.0f, 0.0f);
+    put( 8, -1.0f,  1.0f, 0.0f, 1.0f);
+    put(12,  1.0f,  1.0f, 1.0f, 1.0f);
 }
 
 #if !defined(AVIATION_HOST_BUILD)
-// Vertex shader: takes unit-diamond coords, applies uniform
-// screen-position offset + uniform scale + uniform rotation, emits
-// gl_Position in pixel-space (origin top-left, Y down) and forwards
-// the role attribute as a varying.
-constexpr const char* kVertexShaderSrc = R"GLSL(
-attribute vec2  a_pos;
-attribute float a_role;
-uniform   vec2  u_screenPos;
-uniform   float u_size;
-uniform   float u_headingRad;
-varying   float v_role;
-void main() {
-    float c = cos(u_headingRad);
-    float s = sin(u_headingRad);
-    vec2 rotated = vec2(c * a_pos.x - s * a_pos.y,
-                        s * a_pos.x + c * a_pos.y);
-    gl_Position = vec4(u_screenPos + rotated * u_size, 0.0, 1.0);
-    v_role = a_role;
-}
-)GLSL";
+// Vertex shader: takes unit-quad local coords (a_pos), applies a
+// uniform screen-position offset in PIXEL space, a uniform scale
+// (kHalfWidthPx), and a uniform rotation in the local Y-down
+// convention. Then converts the resulting pixel-space position to
+// NDC for gl_Position. The conversion negates Y because pixel Y is
+// down and NDC Y is up.
+//
+// Rotation convention: a positive `u_headingRad` rotates the icon
+// CW in pixel space (which is the standard "north = up" map
+// convention). The C++ side passes (ownshipDeg - worldDeg) * π/180
+// so the icon stays axis-aligned with the aircraft regardless of
+// NorthUp / HeadingUp mode.
+constexpr const char* kVertexShaderSrc =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec2  a_pos;\n"
+    "in vec2  a_uv;\n"
+    "uniform vec2  u_screenPos;\n"
+    "uniform vec2  u_viewport;\n"
+    "uniform float u_size;\n"
+    "uniform float u_headingRad;\n"
+    "out vec2 v_uv;\n"
+    "void main() {\n"
+    "    float c = cos(u_headingRad);\n"
+    "    float s = sin(u_headingRad);\n"
+    "    vec2 rotated = vec2(c * a_pos.x - s * a_pos.y,\n"
+    "                        s * a_pos.x + c * a_pos.y);\n"
+    "    vec2 pixelPos = u_screenPos + rotated * u_size;\n"
+    "    vec2 halfVp = u_viewport * 0.5;\n"
+    "    gl_Position = vec4((pixelPos - halfVp) / halfVp * vec2(1.0, -1.0),\n"
+    "                       0.0, 1.0);\n"
+    "    v_uv = a_uv;\n"
+    "}\n";
 
-// Fragment shader: pick color by role.
-constexpr const char* kFragmentShaderSrc = R"GLSL(
-precision mediump float;
-varying float v_role;
-uniform vec4 u_fillColor;
-uniform vec4 u_strokeColor;
-void main() {
-    // role < 0.25 -> fill (white)
-    // role > 0.25 -> outline or pip (both black)
-    if (v_role < 0.25) {
-        gl_FragColor = u_fillColor;
-    } else {
-        gl_FragColor = u_strokeColor;
-    }
-}
-)GLSL";
+// Fragment shader: straight sample of u_tex. The icon's transparent
+// background means non-airplane pixels alpha out and the map
+// shows through. Alpha blending is enabled in drawFrame().
+constexpr const char* kFragmentShaderSrc =
+    "#version 300 es\n"
+    "precision mediump float;\n"
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "out vec4 fragColor;\n"
+    "void main() {\n"
+    "    fragColor = texture(u_tex, v_uv);\n"
+    "}\n";
 
 GLuint compileShader(GLenum type, const char* src) {
     GLuint s = glCreateShader(type);
@@ -202,12 +133,17 @@ void OwnshipRenderer::attach(const OwnshipStore* store) noexcept {
     store_ = store;
 }
 
+void OwnshipRenderer::attachIconAtlas(OwnshipIconAtlas* atlas) noexcept {
+    iconAtlas_ = atlas;
+}
+
 void OwnshipRenderer::detach() noexcept {
 #if !defined(AVIATION_HOST_BUILD)
     if (vbo_ != 0) { glDeleteBuffers(1, &vbo_); vbo_ = 0; }
     if (program_ != 0) { glDeleteProgram(program_); program_ = 0; }
 #endif
-    store_ = nullptr;
+    store_     = nullptr;
+    iconAtlas_ = nullptr;
 }
 
 bool OwnshipRenderer::ensureGlBuffers() noexcept {
@@ -221,23 +157,46 @@ bool OwnshipRenderer::ensureGlBuffers() noexcept {
         glAttachShader(program_, vs);
         glAttachShader(program_, fs);
         glLinkProgram(program_);
+        GLint linked = GL_FALSE;
+        glGetProgramiv(program_, GL_LINK_STATUS, &linked);
+        if (linked == GL_FALSE) {
+            GLint infoLen = 0;
+            glGetProgramiv(program_, GL_INFO_LOG_LENGTH, &infoLen);
+            char logBuf[512] = {0};
+            if (infoLen > 0) {
+                glGetProgramInfoLog(program_, sizeof(logBuf) - 1, nullptr, logBuf);
+            }
+            __android_log_print(ANDROID_LOG_ERROR, "AviationEngine",
+                                "ownship program LINK FAILED: %s", logBuf);
+            glDeleteProgram(program_);
+            program_ = 0;
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            return false;
+        }
         glDeleteShader(vs);
         glDeleteShader(fs);
 
-        a_posLoc_        = glGetAttribLocation(program_,  "a_pos");
-        a_roleLoc_       = glGetAttribLocation(program_,  "a_role");
-        u_screenPosLoc_  = glGetUniformLocation(program_, "u_screenPos");
-        u_sizeLoc_       = glGetUniformLocation(program_, "u_size");
-        u_headingRadLoc_ = glGetUniformLocation(program_, "u_headingRad");
-        u_fillColorLoc_  = glGetUniformLocation(program_, "u_fillColor");
-        u_strokeColorLoc_= glGetUniformLocation(program_, "u_strokeColor");
+        a_posLoc_       = glGetAttribLocation(program_,  "a_pos");
+        a_uvLoc_        = glGetAttribLocation(program_,  "a_uv");
+        u_screenPosLoc_ = glGetUniformLocation(program_, "u_screenPos");
+        u_viewportLoc_  = glGetUniformLocation(program_, "u_viewport");
+        u_sizeLoc_      = glGetUniformLocation(program_, "u_size");
+        u_headingRadLoc_= glGetUniformLocation(program_, "u_headingRad");
+        u_texLoc_       = glGetUniformLocation(program_, "u_tex");
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                            "ownship program linked OK; locs pos=%d uv=%d "
+                            "screen=%d vp=%d size=%d head=%d tex=%d",
+                            a_posLoc_, a_uvLoc_,
+                            u_screenPosLoc_, u_viewportLoc_, u_sizeLoc_,
+                            u_headingRadLoc_, u_texLoc_);
     }
     if (vbo_ == 0) {
         glGenBuffers(1, &vbo_);
         glBindBuffer(GL_ARRAY_BUFFER, vbo_);
         glBufferData(GL_ARRAY_BUFFER,
                      static_cast<GLsizeiptr>(kFloatCount * sizeof(float)),
-                     vertexBuf_.data(), GL_STATIC_DRAW);
+                     vertexBuf_, GL_STATIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 #endif
@@ -247,46 +206,130 @@ bool OwnshipRenderer::ensureGlBuffers() noexcept {
 bool OwnshipRenderer::drawFrame(const Camera& cam, const OwnshipState& ownship,
                                 std::uint32_t viewportW, std::uint32_t viewportH) noexcept {
     if (store_ == nullptr) return false;
-    if (!ownship.valid) return false;
+    if (!ownship.valid) {
+#if !defined(AVIATION_HOST_BUILD)
+        // Throttled — log only the first invalid frame after init, and
+        // once per second thereafter. Otherwise the warning would spam
+        // logcat at 60 fps while waiting for the first GPS fix.
+        static std::int64_t lastLogNs = 0;
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        if (now - lastLogNs > 1000000000LL) {
+            lastLogNs = now;
+            __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                                "ownship draw: skipped (ownship.valid=false)");
+        }
+#endif
+        return false;
+    }
+    if (iconAtlas_ == nullptr) {
+#if !defined(AVIATION_HOST_BUILD)
+        __android_log_print(ANDROID_LOG_WARN, "AviationEngine",
+                            "ownship draw: iconAtlas_ is null");
+#endif
+        return false;
+    }
+
+    // Lazy upload: if setData() armed the atlas but the GL thread
+    // hasn't uploaded yet, do it now. Idempotent — returns true
+    // immediately on warm frames. The first call after the JNI
+    // hand-off blocks on the glTexImage2D.
+    if (!iconAtlas_->isReady()) {
+        if (!iconAtlas_->ensureGlUploaded()) {
+#if !defined(AVIATION_HOST_BUILD)
+            __android_log_print(ANDROID_LOG_WARN, "AviationEngine",
+                                "ownship draw: atlas not ready + upload failed "
+                                "(hasData=%d)", iconAtlas_->hasData() ? 1 : 0);
+#endif
+            return false;  // no data yet, or host build
+        }
+#if !defined(AVIATION_HOST_BUILD)
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                            "ownship draw: atlas uploaded (tex=%u, %u x %u)",
+                            iconAtlas_->textureId(),
+                            iconAtlas_->width(), iconAtlas_->height());
+#endif
+    }
 
     double sx = 0.0, sy = 0.0;
     cam.worldToScreen(ownship.lat, ownship.lon, sx, sy);
     if (sx < 0.0 || sx > static_cast<double>(viewportW) ||
         sy < 0.0 || sy > static_cast<double>(viewportH)) {
+        // Off-screen — common while waiting for the camera to recenter.
+#if !defined(AVIATION_HOST_BUILD)
+        __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                            "ownship draw: off-screen (sx=%.1f sy=%.1f vp=%ux%u "
+                            "lat=%.4f lon=%.4f cam=%.4f,%.4f)",
+                            sx, sy, viewportW, viewportH,
+                            ownship.lat, ownship.lon, cam.lat, cam.lon);
+#endif
         return false; // off-screen
     }
+#if !defined(AVIATION_HOST_BUILD)
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                        "ownship draw: ON-SCREEN sx=%.1f sy=%.1f headingDeg=%.1f",
+                        sx, sy, ownship.headingDeg);
+#endif
 
     // Compute rotation: ownship.headingDeg minus cam.headingOffsetRad,
-    // converted to radians and sign-flipped (GL Y-up vs screen Y-down).
+    // converted to radians. The local space is Y-down, so a positive
+    // rotation in the standard math sense (CCW in the math Y-up frame)
+    // is a CW visual rotation in the pixel-space Y-down frame, which
+    // is the standard "north = up, east = right" map convention. We do
+    // NOT negate the angle; the vertex shader applies the rotation
+    // directly. The final pixel position is converted to NDC with a
+    // Y-negation in the vertex shader (pixel Y is down, NDC Y is up).
     constexpr double kPi = 3.14159265358979323846;
     float headingRad = 0.0f;
     if (ownship.headingDeg >= 0.0) {
         const double ownshipDeg = static_cast<double>(ownship.headingDeg);
         const double worldDeg   = cam.headingOffsetRad * (180.0 / kPi);
-        headingRad = -static_cast<float>((ownshipDeg - worldDeg) * (kPi / 180.0));
+        headingRad = static_cast<float>((ownshipDeg - worldDeg) * (kPi / 180.0));
     }
 
 #if !defined(AVIATION_HOST_BUILD)
     glUseProgram(program_);
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+
+    // Bind the icon texture to texture unit 0. The icon is the only
+    // texture used by this draw, so the previous draw's binding
+    // doesn't matter — but resetting to TEXTURE0 keeps the state
+    // machine clean for whatever the next draw binds.
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, iconAtlas_->textureId());
+
+    // 4 floats per vertex: (x, y, u, v). Stride is 4 * sizeof(float).
     glEnableVertexAttribArray(a_posLoc_);
     glVertexAttribPointer(a_posLoc_, 2, GL_FLOAT, GL_FALSE,
-                          3 * sizeof(float),
+                          4 * sizeof(float),
                           reinterpret_cast<void*>(0));
-    glEnableVertexAttribArray(a_roleLoc_);
-    glVertexAttribPointer(a_roleLoc_, 1, GL_FLOAT, GL_FALSE,
-                          3 * sizeof(float),
+    glEnableVertexAttribArray(a_uvLoc_);
+    glVertexAttribPointer(a_uvLoc_, 2, GL_FLOAT, GL_FALSE,
+                          4 * sizeof(float),
                           reinterpret_cast<void*>(2 * sizeof(float)));
+
     glUniform2f(u_screenPosLoc_,  static_cast<float>(sx), static_cast<float>(sy));
+    glUniform2f(u_viewportLoc_,   static_cast<float>(viewportW),
+                                     static_cast<float>(viewportH));
     glUniform1f(u_sizeLoc_,       kHalfWidthPx);
     glUniform1f(u_headingRadLoc_, headingRad);
-    glUniform4fv(u_fillColorLoc_,   1, fillColor_);
-    glUniform4fv(u_strokeColorLoc_, 1, strokeColor_);
+    glUniform1i(u_texLoc_,        0);  // sampler bound to GL_TEXTURE0
 
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(kVertCount));
+    // Alpha blend so the icon's transparent background lets the map
+    // show through. depth-test is left as-is from whatever the last
+    // draw set (the ownship is drawn LAST in Engine::tick, on top of
+    // all other overlays, so no depth test is needed).
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(kVertCount));
+#if !defined(AVIATION_HOST_BUILD)
+    __android_log_print(ANDROID_LOG_INFO, "AviationEngine",
+                        "ownship draw: glDrawArrays issued (4 verts, tex=%u)",
+                        iconAtlas_->textureId());
+#endif
 
     glDisableVertexAttribArray(a_posLoc_);
-    glDisableVertexAttribArray(a_roleLoc_);
+    glDisableVertexAttribArray(a_uvLoc_);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glUseProgram(0);
 #endif

@@ -10,6 +10,13 @@
 
 #include "geo/AirspaceStore.hpp"
 
+#if defined(AVIATION_HOST_BUILD)
+#include "test_helpers.hpp"
+#endif
+#if !defined(AVIATION_HOST_BUILD)
+#include <android/log.h>
+#endif
+
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -43,7 +50,16 @@ bool parseAndIndex(const std::string& text,
                    aviation::geometry::Quadtree& index,
                    std::size_t& sizeOut) noexcept {
     const auto parsed = aviation::parser::OpenAirParser::parseString(text);
-    if (parsed.empty()) return false;
+    __android_log_print(ANDROID_LOG_INFO, "AirspaceStore",
+                        "parseAndIndex: parseString returned %zu records from %zu bytes",
+                        parsed.size(), text.size());
+    if (parsed.empty()) {
+        __android_log_print(ANDROID_LOG_WARN, "AirspaceStore",
+                            "parseAndIndex: parseString returned empty — "
+                            "first 80 chars: '%.*s'",
+                            80, text.data());
+        return false;
+    }
 
     records.clear();
     records.reserve(parsed.size());

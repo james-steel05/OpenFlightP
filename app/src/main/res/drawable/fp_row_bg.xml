@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Flight plan list row. Tap target: full-width surface with a
+    left-edge pink stripe that signals "active when stripe is
+    solid + brighter". Inactive rows show a dim stripe.
+
+    Default state is opaque (matches the panel background
+    #FF101418) so the swipe-revealed action strip painted
+    behind the row in item_flight_plan_row.xml doesn't bleed
+    through. The press state tints a hair lighter for feedback.
+-->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true">
+        <shape android:shape="rectangle">
+            <solid android:color="#FF202830" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#FF101418" />
+        </shape>
+    </item>
+</selector>

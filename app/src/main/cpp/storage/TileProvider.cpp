@@ -41,10 +41,23 @@ TileBlob TileProvider::fetch(const TileKey& k) noexcept {
         // key. M2 uses the public OpenStreetMap tile convention; the
         // remote server URL is the one knob the engine exposes to the
         // Java layer for production swaps.
+        //
+        // TileKey.y uses the MBTiles (TMS) bottom-up convention (y=0 at
+        // the south). OSM (Slippy Map) uses top-down (y=0 at the north).
+        // The two differ by `slippyY = (2^z - 1) - tmsY`. Without the
+        // flip we'd fetch OSM tiles for the *opposite* hemisphere, which
+        // is the visible-tile "strips at wrong latitudes" bug at low zoom
+        // (no cache miss at zoom 10 hides it because the cache was filled
+        // with correctly-flipped values via the regional downloader).
+        const long nTilesZ = (k.z >= 0 && k.z <= 30)
+            ? (1L << k.z) : 0L;
+        const long slippyY = nTilesZ > 0L
+            ? (nTilesZ - 1L - static_cast<long>(k.y))
+            : static_cast<long>(k.y);
         const std::string url = "https://tile.openstreetmap.org/"
                 + std::to_string(k.z) + "/"
                 + std::to_string(k.x) + "/"
-                + std::to_string(k.y) + ".png";
+                + std::to_string(slippyY) + ".png";
         TileBlob b = net_->fetch(url);
         if (!b.bytes.empty()) {
             if (cache_ != nullptr) {

@@ -37,7 +37,6 @@ file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
         "parser/*.cpp"
         "geometry/*.cpp"
         "geo/*.cpp"
-        "terrain/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite/sqlite3.c"
 )
 
@@ -63,7 +62,6 @@ target_include_directories(aviation_engine PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/parser"
         "${CMAKE_CURRENT_SOURCE_DIR}/geometry"
         "${CMAKE_CURRENT_SOURCE_DIR}/geo"
-        "${CMAKE_CURRENT_SOURCE_DIR}/terrain"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/sqlite"
         # earcut.hpp uses the upstream install layout: <mapbox/earcut.hpp>

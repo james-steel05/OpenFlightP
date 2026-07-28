@@ -50,14 +50,9 @@ public:
     bool applyToCamera(const geo::OwnshipState& ownship, double dtSec,
                        geo::Camera& cam) const noexcept;
 
-    // True iff the last applyToCamera snapped (recenter). Suppresses
-    // smooth chevron animation on the snap frame.
-    bool lastWasSnap() const noexcept { return lastSnap_; }
-
 private:
     std::atomic<FollowMode>      followMode_      { FollowMode::Off };
     std::atomic<OrientationMode> orientationMode_ { OrientationMode::NorthUp };
-    mutable bool lastSnap_ = false;
 };
 
 } // namespace aviation::core

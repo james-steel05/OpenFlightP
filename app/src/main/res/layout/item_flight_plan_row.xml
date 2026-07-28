@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    One row in the flight plan list. Wraps the original row layout
+    in a FrameLayout so a swipe-revealed action strip can sit behind
+    it.
+
+    Top child (fp_row_front): the existing row — stripe + name +
+    point count, the tap target. Translates left on swipe.
+
+    Bottom child (fp_row_actions): a 140dp-wide strip on the right
+    with two 70dp buttons (Edit, Delete). Stays in place; the front
+    row slides over it.
+
+    The front row keeps the fp_row_bg press-state drawable so taps
+    still show the dim highlight.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:id="@+id/fp_row_actions"
+        android:layout_width="140dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/fp_row_edit"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="Edit"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:background="#FF3A4048"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="Edit flight plan" />
+
+        <TextView
+            android:id="@+id/fp_row_delete"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="Delete"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:background="#FFD32F2F"
+            android:clickable="true"
+            android:focusable="true"
+            android:contentDescription="Delete flight plan" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/fp_row_front"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:gravity="center_vertical"
+        android:background="@drawable/fp_row_bg"
+        android:clickable="true"
+        android:focusable="true">
+
+        <View
+            android:id="@+id/fp_row_stripe"
+            android:layout_width="4dp"
+            android:layout_height="32dp"
+            android:background="#33FF33BB" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingStart="12dp"
+            android:paddingEnd="0dp">
+
+            <TextView
+                android:id="@+id/fp_row_name"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/fp_row_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="#FF808080"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

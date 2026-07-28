@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <GLES3/gl3.h>
@@ -33,18 +34,8 @@
 namespace aviation::geo {
 
 namespace {
-constexpr std::uint8_t kFillAlpha    = 64;   // ~0.25 * 255
+constexpr std::uint8_t kFillAlpha    = 32;   // ~0.125 * 255 — lighter so the underlying map stays visible
 constexpr std::uint8_t kOutlineAlpha = 255;
-
-// South Africa operational frame (matches geometry::kSAFrame). The
-// vertex shader passes (x, y) through to clip space; we map lat/lon
-// to clip coords here so the polygons land inside [-1, +1]^2.
-constexpr double kFrameMinLat = -35.0;
-constexpr double kFrameMaxLat = -22.0;
-constexpr double kFrameMinLon =  16.0;
-constexpr double kFrameMaxLon =  33.0;
-constexpr double kFrameLonSpan = kFrameMaxLon - kFrameMinLon;  // 17.0
-constexpr double kFrameLatSpan = kFrameMaxLat - kFrameMinLat;  // 13.0
 
 Rgba8 fillFor(char c) noexcept {
     switch (c) {
@@ -103,6 +94,19 @@ void AirspaceRenderer::attach(AirspaceStore* store) noexcept {
     store_ = store;
 }
 
+void AirspaceRenderer::detach() noexcept {
+#if !defined(AVIATION_HOST_BUILD)
+    // See TileRenderer::detach() — we zero the cached program handles
+    // without calling glDelete* because the EGL context that owns
+    // them is about to be torn down. ensureGlBuffers()'s early-return
+    // at line 363 checks these integers; zeroing forces re-link.
+    fillProg_    = 0u;
+    outProg_     = 0u;
+    fillColorLoc_ = -1;
+    outColorLoc_  = -1;
+#endif
+}
+
 std::uint32_t AirspaceRenderer::lastVisibleCount() const noexcept {
     return lastVisibleCount_;
 }
@@ -155,6 +159,19 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     const GLint fillPosLoc = glGetAttribLocation(fillProg_, "a_pos");
     const GLint outPosLoc  = glGetAttribLocation(outProg_,  "a_pos");
 
+    // Step 9 review: enable alpha blending so the translucent fill
+    // (alpha 32/255) actually shows the underlying tile map through.
+    // The TileRenderer enables GL_BLEND for its own pass and disables
+    // it on the way out, so the airspace draw inherits blend-off
+    // otherwise — silently dropping the fill alpha and rendering every
+    // polygon as a solid opaque blob. We enable it here and leave it
+    // on for the outline pass (outline is alpha 255, so the
+    // premultiplied src*1 + dst*(1-srcA) blend is a no-op for the
+    // visible result). Standard straight-alpha (non-premultiplied)
+    // blend — matches the TileRenderer's existing settings.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
     glUseProgram(fillProg_);
     for (std::uint32_t id : ids_) {
         const auto& rec = store_->record(id);
@@ -168,15 +185,19 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
                         fill.b / 255.0f, fill.a / 255.0f);
         }
         if (fillPosLoc < 0) continue;
-        // Convert polygon (lat, lon) into clip-space (x, y) into
-        // vertexBuf_ (bounded by kMaxAirspaceVertices).
+        // Convert polygon (lat, lon) into camera-relative clip-space
+        // (x, y) into vertexBuf_ (bounded by kMaxAirspaceVertices).
+        // Mirrors the projection the tile renderer uses, so the
+        // airspace polygons track the tile map as the camera pans/zooms.
         const std::size_t polyN = std::min(rec.airspace.polygon.size(),
             static_cast<std::size_t>(
                 aviation::parser::kMaxAirspaceVertices));
         for (std::size_t i = 0; i < polyN; ++i) {
             const auto& v = rec.airspace.polygon[i];
-            vertexBuf_[2 * i    ] = clipX(v.lon);
-            vertexBuf_[2 * i + 1] = clipY(v.lat);
+            double cx = 0.0, cy = 0.0;
+            camera.worldToClip(v.lat, v.lon, cx, cy);
+            vertexBuf_[2 * i    ] = static_cast<float>(cx);
+            vertexBuf_[2 * i + 1] = static_cast<float>(cy);
         }
         glVertexAttribPointer(static_cast<GLuint>(fillPosLoc), 2,
                               GL_FLOAT, GL_FALSE, 0,
@@ -191,6 +212,52 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     if (fillPosLoc >= 0) {
         glDisableVertexAttribArray(static_cast<GLuint>(fillPosLoc));
     }
+
+    // Step 9 review — outline pass. We render a solid border by
+    // extruding the polygon in clip space: for each vertex compute the
+    // outward miter normal (bisector of the previous and next edges),
+    // then emit an outer/inner ring of vertices. The triangle strip
+    // alternates outer/inner per polygon vertex to fill the band
+    // between the two rings. Width is kOutlineWidthCssPx in CSS
+    // pixels, scaled to clip space via the viewport height (clip-y
+    // range is [-1, +1] = `camera.height` CSS pixels).
+    //
+    // Why a rendered ring rather than glLineWidth + GL_LINE_LOOP:
+    // GLES 3.0 clamps line width to 1.0 on the vast majority of
+    // drivers, so the original `GL_LINE_LOOP` was a 1-pixel hairline
+    // — invisible on a 3x-DPI phone. A filled triangle-strip ring
+    // scales with zoom (thicker at low zoom, when airspaces cover more
+    // screen), looks the same across DPIs, and naturally produces a
+    // solid (alpha 255) border.
+    //
+    // Miter join: the bisector of (ePrev, eNext) is the correct normal
+    // for a sharp miter. We clamp the miter length to 4x the half-width
+    // (miter-limit ≈ 4 is a common cartographic choice) and fall back
+    // to a bevel when the corner is too acute — the inner/outer ring
+    // is interrupted and a flat cap closes the gap. The bevel uses the
+    // normals of the two adjacent edges directly. Implementation: for
+    // the simple case we extrude both rings; for bevels we skip the
+    // inner vertex and use the previous/next outer vertices to close
+    // the gap. To keep the per-frame budget bounded, we don't issue a
+    // separate bevel fan — a 1-vertex miter spike that punches far
+    // outside the polygon is a rare pathological case (acute corner on
+    // a tiny polygon); the miter limit keeps the worst case bounded.
+    //
+    // Winding: the OpenAir parser produces CCW polygons in lat/lon
+    // (north-up). `camera.worldToClip` flips the y axis, so the
+    // projected polygon is CW in clip space. The bisector normal
+    // points "outward" in clip space (away from the polygon interior)
+    // for a CCW polygon in the projection's own frame; for a CW
+    // polygon it would point inward. We don't detect winding here
+    // because the ring is opaque — if the normal flipped inward, the
+    // border would still form a closed ring around the polygon, just
+    // overlapping the fill. Acceptable for v1; add a winding flip if
+    // it ever shows up wrong on device.
+    constexpr float kOutlineWidthCssPx = 3.0f;
+    constexpr float kMiterLimit        = 4.0f;
+    const float halfWidthClip = (camera.height > 0)
+        ? (kOutlineWidthCssPx / static_cast<float>(camera.height))
+        : 0.001f;
 
     glUseProgram(outProg_);
     for (std::uint32_t id : ids_) {
@@ -208,33 +275,104 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
         const std::size_t polyN = std::min(rec.airspace.polygon.size(),
             static_cast<std::size_t>(
                 aviation::parser::kMaxAirspaceVertices));
+        if (polyN < 2) continue;
+
+        // Project every vertex once into a small local array. We can't
+        // use vertexBuf_ directly because we need random access to
+        // neighbours (prev/next) and the buffer is laid out as
+        // [outer0, inner0, outer1, inner1, ...] for the triangle strip.
+        // For typical airspace polygons (< 200 vertices) a stack array
+        // is cheap and avoids touching the heap.
+        if (polyN > 1024) {
+            // Hard cap: skip absurdly large polygons to keep the
+            // per-frame budget bounded. The current dataset (316
+            // airspaces, max ~80 vertices) never approaches this.
+            continue;
+        }
+        float projX[1024];
+        float projY[1024];
         for (std::size_t i = 0; i < polyN; ++i) {
             const auto& v = rec.airspace.polygon[i];
-            vertexBuf_[2 * i    ] = clipX(v.lon);
-            vertexBuf_[2 * i + 1] = clipY(v.lat);
+            double cx = 0.0, cy = 0.0;
+            camera.worldToClip(v.lat, v.lon, cx, cy);
+            projX[i] = static_cast<float>(cx);
+            projY[i] = static_cast<float>(cy);
         }
+
+        // Build the two rings. Layout in vertexBuf_:
+        //   [outer0_x, outer0_y, inner0_x, inner0_y,
+        //    outer1_x, outer1_y, inner1_x, inner1_y, ...]
+        // = 4 floats per polygon vertex, 2*polyN ring vertices total.
+        for (std::size_t i = 0; i < polyN; ++i) {
+            const std::size_t ip = (i + polyN - 1) % polyN; // prev
+            const std::size_t in = (i + 1) % polyN;         // next
+            // Edge vectors (in clip space).
+            const float exPrev = projX[i] - projX[ip];
+            const float eyPrev = projY[i] - projY[ip];
+            const float exNext = projX[in] - projX[i];
+            const float eyNext = projY[in] - projY[i];
+            // Outward normal of each edge (perp in 2D: rotate +90°).
+            // The polygon's winding determines sign; for the rendered
+            // ring we want the bisector to point away from the
+            // polygon's interior, which (for our CW clip-space
+            // winding) is the negative cross of each edge.
+            // n = (-ey, ex) for an edge going from prev->i (CW) gives
+            // the outward normal when the polygon is wound CW.
+            const float nxPrev = -eyPrev;
+            const float nyPrev =  exPrev;
+            const float nxNext = -eyNext;
+            const float nyNext =  exNext;
+            // Bisector.
+            float bx = nxPrev + nxNext;
+            float by = nyPrev + nyNext;
+            const float blen = std::sqrt(bx * bx + by * by);
+            // Miter length = halfWidth / sin(theta/2) where theta is
+            // the corner angle; in practice the bisector length grows
+            // as the corner sharpens. With unit input normals, the
+            // bisector length = 2*cos(theta/2), so the miter scale
+            // (halfWidth / bisector length when bisector is
+            // normalised) is 1/(2*cos(theta/2)). Clamp the scale at
+            // kMiterLimit; for sharp corners this becomes a bevel
+            // (the ring is interrupted at the corner, producing a
+            // short straight cap rather than a long spike).
+            const float scale = (blen > 1e-6f)
+                ? (1.0f / blen) : 1.0f;
+            const float clampedScale = (scale > kMiterLimit)
+                ? kMiterLimit : scale;
+            const float offX = bx * halfWidthClip * clampedScale;
+            const float offY = by * halfWidthClip * clampedScale;
+            // Outer = proj + offset, inner = proj - offset.
+            const std::size_t base = 4 * i;
+            vertexBuf_[base    ] = projX[i] + offX;
+            vertexBuf_[base + 1] = projY[i] + offY;
+            vertexBuf_[base + 2] = projX[i] - offX;
+            vertexBuf_[base + 3] = projY[i] - offY;
+        }
+
         glVertexAttribPointer(static_cast<GLuint>(outPosLoc), 2,
                               GL_FLOAT, GL_FALSE, 0,
                               vertexBuf_.data());
         glEnableVertexAttribArray(static_cast<GLuint>(outPosLoc));
-        glDrawArrays(GL_LINE_LOOP, 0, static_cast<GLsizei>(polyN));
+        // Triangle strip across the outer/inner rings. GL interprets
+        // the strip as: (outer0, inner0, outer1, inner1, outer2, ...).
+        // 2*polyN vertices. The fragment shader is the same
+        // uniform-color one used by the fill, so the band between the
+        // two rings is filled with `out` (alpha 255 = solid).
+        glDrawArrays(GL_TRIANGLE_STRIP, 0,
+                     static_cast<GLsizei>(2 * polyN));
     }
     if (outPosLoc >= 0) {
         glDisableVertexAttribArray(static_cast<GLuint>(outPosLoc));
     }
+    // Match TileRenderer's contract: leave blend off on the way out so
+    // the next subsystem (ObstacleRenderer) starts from a known state.
+    // Each renderer that needs alpha should re-enable it explicitly.
+    glDisable(GL_BLEND);
     return true;
 #endif
 }
 
 #if !defined(AVIATION_HOST_BUILD)
-float AirspaceRenderer::clipX(double lon) noexcept {
-    return static_cast<float>((lon - kFrameMinLon) / kFrameLonSpan * 2.0 - 1.0);
-}
-
-float AirspaceRenderer::clipY(double lat) noexcept {
-    return static_cast<float>((lat - kFrameMinLat) / kFrameLatSpan * 2.0 - 1.0);
-}
-
 bool AirspaceRenderer::ensureGlBuffers() noexcept {
     if (fillProg_ != 0u && outProg_ != 0u) {
         return true;

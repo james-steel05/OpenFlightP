@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/menu_flight_plan"
+        android:title="Flight Plan" />
+    <item android:id="@+id/menu_alerts"
+        android:title="Alerts" />
+    <item android:id="@+id/menu_filter"
+        android:title="Filter" />
+    <item android:id="@+id/menu_downloads"
+        android:title="Downloads" />
+    <item android:id="@+id/menu_key"
+        android:title="Key" />
+</menu>

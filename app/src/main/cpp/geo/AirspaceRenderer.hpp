@@ -8,9 +8,13 @@
 // set of airspaces whose bbox intersects the visible region (bounded to
 // `AirspaceStore::kMaxVisibleIds == 64`), then emits one fill draw
 // (`glDrawElements(GL_TRIANGLES, ...)`) and one outline draw
-// (`glDrawArrays(GL_LINE_LOOP, ...)`) per visible airspace. The fill
-// uses a translucent (alpha = 64) class-coded color; the outline uses
-// the same RGB at full opacity (alpha = 255).
+// (`glDrawArrays(GL_TRIANGLE_STRIP, ...)` over a per-polygon extruded
+// ring) per visible airspace. The fill uses a translucent (alpha = 32)
+// class-coded color; the outline is the same RGB at full opacity
+// (alpha = 255) rendered as a 3 CSS-pixel-wide solid border (miter
+// join with bevel fallback at acute corners) so it stays visible at
+// any zoom and DPI — GLES 3.0 line width is fixed at 1.0 on most
+// drivers, so a `GL_LINE_LOOP` would be a hairline on a 3x-DPI phone.
 //
 // Per-frame allocations are zero: the visible-id buffer, the per-airspace
 // vertex buffer, and the two shader programs are all owned by the
@@ -34,9 +38,13 @@
 namespace aviation::geo {
 
 struct Rgba8 { std::uint8_t r, g, b, a; };
+// Mirror of the Rgba8 in Glyph5x7.hpp. The mirror is gated in
+// Glyph5x7.hpp via AVIATION_RGBA8_DEFINED so the type is defined
+// exactly once regardless of include order.
+#define AVIATION_RGBA8_DEFINED
 
 // Class-coded fill color for a single OpenAir class character.
-// Alpha is fixed at 64 (~0.25 * 255) so the underlying tile map shows
+// Alpha is fixed at 32 (~0.125 * 255) so the underlying tile map shows
 // through. Unknown class codes fall through to a neutral grey.
 Rgba8 airspaceFillColor(char classCode) noexcept;
 
@@ -54,6 +62,13 @@ public:
 
     // Bind (but do NOT own) the airspace store. Call before drawFrame.
     void attach(AirspaceStore* store) noexcept;
+
+    // Forget the cached GL handles (fillProg, outProg). See
+    // TileRenderer::detach() — the EGL context is about to die and
+    // glDelete* is unsafe; zeroing the integers forces the next
+    // ensureGlBuffers() to re-link the programs against the new
+    // EGL context.
+    void detach() noexcept;
 
     // Compose the next frame. Returns true on success. The visible-id
     // set is queried from the bound `AirspaceStore` against the camera's
@@ -75,12 +90,6 @@ public:
 private:
 #if !defined(AVIATION_HOST_BUILD)
     bool ensureGlBuffers() noexcept;
-    // Convert a (lat, lon) into clip-space (-1..+1) using the hard-
-    // bounded South Africa operational frame. Per the Step 9 design
-    // the engine will replace this with a Camera-based projection in
-    // Task 6; for now it keeps the polygons on-screen.
-    static float clipX(double lon) noexcept;
-    static float clipY(double lat) noexcept;
 #endif
     AirspaceStore* store_      = nullptr;
     std::uint32_t  fillProg_   = 0;

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Switch thumb / track colours for the Filter panel. Thumb uses
+    the same blue as the engine's u_blue, track fades between grey
+    (off) and a translucent version of the same blue (on).
+-->
+<resources>
+    <color name="filter_switch_thumb">#3DA1FF</color>
+    <color name="filter_switch_track">#3DA1FF80</color>
+</resources>

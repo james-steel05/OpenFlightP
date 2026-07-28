@@ -196,6 +196,12 @@ int RegionalDownloader::download(NetworkFetcher& fetcher,
     if (zMax > 30) zMax = 30;
     if (zMax < zMin) std::swap(zMin, zMax);
 
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+        "download START  bbox=(%.4f, %.4f) to (%.4f, %.4f)  zoom=%d..%d  output='%s'",
+        minLatDeg, minLonDeg, maxLatDeg, maxLonDeg, zMin, zMax, outputPath.c_str());
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+        "  tile URL template: %s", tileUrlTemplate_.c_str());
+
     if (writer_ != nullptr) { delete writer_; writer_ = nullptr; }
     writer_ = new MbtilesWriter();
     if (!writer_->open(outputPath)) {
@@ -232,17 +238,28 @@ int RegionalDownloader::download(NetworkFetcher& fetcher,
             for (std::uint64_t xi = 0; xi < xCount; ++xi) {
                 const std::uint32_t x = xMin + static_cast<std::uint32_t>(xi);
                 const std::string url = buildUrl(tileUrlTemplate_, z, x, y, counter);
+                __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                    "[%d/%d] fetching  %s", z, counter, url.c_str());
                 const TileBlob b = fetcher.fetch(url);
                 if (!b.bytes.empty()) {
-                    if (writer_->write(z, x, y, b.bytes.data(), b.bytes.size())) {
-                        ++written;
-                    }
+                    const bool ins = writer_->write(z, x, y, b.bytes.data(), b.bytes.size());
+                    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                        "  -> %s  %zu bytes  write=%s",
+                        ins ? "OK" : "FAIL",
+                        static_cast<std::size_t>(b.bytes.size()),
+                        ins ? "inserted" : "rejected");
+                    if (ins) ++written;
+                } else {
+                    __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                        "  -> MISS  empty blob (HTTP error or network unavailable)");
                 }
                 ++counter;
             }
         }
     }
-    delete writer_; writer_ = nullptr;
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+        "download complete: %d / %d tiles written to '%s'",
+        written, counter, outputPath.c_str());
     return written;
 }
 

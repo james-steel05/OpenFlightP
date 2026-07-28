@@ -62,6 +62,12 @@ private:
 
     std::uint32_t  width_      = 0;
     std::uint32_t  height_     = 0;
+
+    // True when the EGL context + surface were borrowed from
+    // GLSurfaceView's internal EGL setup (via eglGetCurrentContext /
+    // eglGetCurrentSurface). In this case, shutdown() must NOT destroy
+    // them — they are owned by GLSurfaceView.
+    bool           borrowed_  = false;
 };
 
 } // namespace aviation::core

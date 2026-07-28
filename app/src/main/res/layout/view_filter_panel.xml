@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Filter side-drawer layout. Same right-anchored pattern as
+    view_key_panel.xml — scrim on the left, panel slides in from
+    the right. Title "Filter" + close button. Below: a scrollable
+    list of grouped master toggles with per-class sub-rows.
+
+    Master rows: Airspace (single bundled toggle), Obstacles,
+    Aerodromes, Helistops, Navaids, Ownship.
+    Per-class sub-rows: 9 obstacle types, 5 navaid types.
+
+    The sub-sections are NOT collapsible in this commit — they
+    always show all per-class rows under their master. Keeps the
+    UI flat and avoids needing an expand/collapse state machine.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/filter_panel_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:visibility="gone"
+    android:clickable="true"
+    android:focusable="true">
+
+    <View
+        android:id="@+id/filter_panel_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#80000000"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <LinearLayout
+        android:id="@+id/filter_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:orientation="vertical"
+        android:background="#FF101418"
+        android:elevation="8dp"
+        android:clickable="true"
+        android:focusable="true">
+
+        <!-- Header bar: title + close button. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="8dp"
+            android:background="#FF1B2128">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Filter"
+                android:textColor="#FFFFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/filter_panel_close"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#FFCCCCCC"
+                android:textSize="20sp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="Close" />
+
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fadingEdge="vertical"
+            android:fadingEdgeLength="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="24dp">
+
+                <!-- =========== AIRSPACE (single master toggle) =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Airspace" />
+
+                <include
+                    android:id="@+id/filter_row_airspace"
+                    layout="@layout/item_filter_row" />
+
+                <!-- =========== OBSTACLES (master + 9 per-class) =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Obstacles" />
+
+                <include
+                    android:id="@+id/filter_row_obstacles"
+                    layout="@layout/item_filter_row" />
+
+                <include
+                    android:id="@+id/filter_row_obs_tower"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_monopole"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_wind"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_mast"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_antenna"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_pole"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_chimney"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_building"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_obs_pylon"
+                    layout="@layout/item_filter_row" />
+
+                <!-- =========== AERODROMES (master) + HELISTOPS (master) =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Aerodromes" />
+
+                <include
+                    android:id="@+id/filter_row_aerodromes"
+                    layout="@layout/item_filter_row" />
+
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Helistops" />
+
+                <include
+                    android:id="@+id/filter_row_helistops"
+                    layout="@layout/item_filter_row" />
+
+                <!--
+                    The two masters above (Aerodromes / Helistops) are
+                    the only switches for this group. Each one flips
+                    its own bit in the per-type mask — no per-type
+                    sub-rows.
+                -->
+
+                <!-- =========== NAVAIDS (master + 5 per-class) =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Navaids" />
+
+                <include
+                    android:id="@+id/filter_row_navaids"
+                    layout="@layout/item_filter_row" />
+
+                <include
+                    android:id="@+id/filter_row_nav_vor"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_nav_vordme"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_nav_dme"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_nav_ndb"
+                    layout="@layout/item_filter_row" />
+                <include
+                    android:id="@+id/filter_row_nav_tacan"
+                    layout="@layout/item_filter_row" />
+
+                <!-- =========== OWNSHIP =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Ownship" />
+
+                <include
+                    android:id="@+id/filter_row_ownship"
+                    layout="@layout/item_filter_row" />
+
+            </LinearLayout>
+
+        </ScrollView>
+
+    </LinearLayout>
+
+</FrameLayout>

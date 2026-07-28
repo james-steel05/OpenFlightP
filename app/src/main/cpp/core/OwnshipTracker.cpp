@@ -22,7 +22,6 @@ bool OwnshipTracker::applyToCamera(const geo::OwnshipState& ownship,
     }
 
     if (followMode() == FollowMode::Off || !ownship.valid) {
-        lastSnap_ = false;
         return false;
     }
 
@@ -38,7 +37,6 @@ bool OwnshipTracker::applyToCamera(const geo::OwnshipState& ownship,
     if (offScreen) {
         cam.lat = ownship.lat;
         cam.lon = ownship.lon;
-        lastSnap_ = true;
         return true;
     }
 
@@ -46,7 +44,6 @@ bool OwnshipTracker::applyToCamera(const geo::OwnshipState& ownship,
     double alpha = 1.0 - std::exp(-kFollowRatePerSec * dtSec);
     cam.lat += (ownship.lat - cam.lat) * alpha;
     cam.lon += (ownship.lon - cam.lon) * alpha;
-    lastSnap_ = false;
     return true;
 }
 

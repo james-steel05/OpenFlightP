@@ -20,8 +20,8 @@ namespace aviation::geo {
 
 class ObstacleLabelAtlas {
 public:
-    // 0-9 (10) + A-Z (26) + _ - . space (4) = 40 glyphs.
-    static constexpr std::size_t kNumGlyphs     = 40;
+    // 0-9 (10) + A-Z (26) + _ - . space (4) + ( ) (2) = 42 glyphs.
+    static constexpr std::size_t kNumGlyphs     = 42;
     static constexpr std::size_t kGlyphSizePx   = 16;
     static constexpr std::size_t kAtlasSizePx   = 256;   // 16x16 grid of glyphs
     static constexpr std::size_t kMaxLabelChars = 24;
@@ -45,6 +45,15 @@ public:
     // at attach-time; subsequent calls are no-ops as long as the
     // texture is still owned by this atlas (see release()).
     bool init() noexcept;
+
+    // NDK only: build the atlas texture with a 1-px outline baked
+    // into each glyph (foreground = white, outline = black). Used
+    // by Phase 2 aerodrome labels where the ICAO must read on top
+    // of arbitrary map colours. Same texture size / layout as init();
+    // the UV grid is identical so the existing label-vs-attribute
+    // code in ObstacleRenderer can be reused verbatim. Returns true
+    // on success. Idempotent: re-allocates the texture if needed.
+    bool initOutlined() noexcept;
 
     // The GL texture name (uint32_t handle) created by init(). Returns
     // 0 on host or before init() has succeeded. The renderer binds this
