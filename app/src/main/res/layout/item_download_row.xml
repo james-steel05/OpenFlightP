@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    One row in the download list. Same swipe-reveal pattern as
+    item_flight_plan_row.xml, but the action strip is a single 70dp
+    Delete button (no Edit — user explicitly asked for delete-only on
+    downloads). Front row has a green stripe (matching the on-map
+    highlight) instead of pink. The active row swaps the stripe tint
+    to opaque green so it reads as "currently highlighted on map".
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <TextView
+        android:id="@+id/dl_row_delete"
+        android:layout_width="70dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:gravity="center"
+        android:text="Delete"
+        android:textColor="#FFFFFFFF"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:background="#FFD32F2F"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="Delete download" />
+
+    <LinearLayout
+        android:id="@+id/dl_row_front"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:gravity="center_vertical"
+        android:background="@drawable/fp_row_bg"
+        android:clickable="true"
+        android:focusable="true">
+
+        <View
+            android:id="@+id/dl_row_stripe"
+            android:layout_width="4dp"
+            android:layout_height="32dp"
+            android:background="#3300C853" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingStart="12dp"
+            android:paddingEnd="0dp">
+
+            <TextView
+                android:id="@+id/dl_row_name"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/dl_row_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="#FF808080"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

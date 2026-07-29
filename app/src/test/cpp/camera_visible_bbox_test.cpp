@@ -82,10 +82,11 @@ int main() {
     // (4) The bbox derived from visibleBbox is consistent with the bbox
     //     derived directly from visibleTiles: union all top-left +
     //     bottom-right corners of the visible tiles.
-    std::array<TileKey, 16> tiles{};
+    std::array<TileKey, aviation::geo::Camera::kMaxVisibleTiles> tiles{};
     std::size_t tn = 0;
     c.visibleTiles(tiles, tn);
-    CHECK(tn >= 4 && tn <= 16, "visible tiles 4..16");
+    CHECK(tn == aviation::geo::Camera::kMaxVisibleTiles,
+          "visible tiles == kMaxVisibleTiles (5x5)");
     // At zoom 11, 2^11 = 2048. The visible-tile bbox must use only z=11
     // tiles and stay inside the lat/lon range that contains them.
     const double nn = std::pow(2.0, 11);

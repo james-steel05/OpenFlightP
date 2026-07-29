@@ -87,10 +87,28 @@ public:
     // JNI-side reads via `airspacesState()`.
     std::uint32_t lastVisibleCount() const noexcept;
 
-private:
+    // ponytail: temporary diagnostic accessors — read program handles,
+    // attribute/uniform locations, and visible count for logcat
+    // introspection. Remove once first-run airspace bug is fixed.
+    std::uint32_t fillProg() const noexcept { return fillProg_; }
+    std::uint32_t outProg()  const noexcept { return outProg_;  }
+    std::int32_t  fillPosLoc()  const noexcept { return fillPosLoc_;  }
+    std::int32_t  outPosLoc()   const noexcept { return outPosLoc_;   }
+    std::int32_t  fillColorLoc() const noexcept { return fillColorLoc_; }
+
+    // Re-link fill + outline programs against the current EGL context.
+    // Called by Engine::initGl on re-entry after a context-loss cycle
+    // (shutdownGl detaches the cached handles; this re-uploads them).
+    // Idempotent: early-returns when the handles are still non-zero,
+    // so it is also safe to call on first init. Mirrors the public
+    // `ensureGlResources` declarations on the other overlay renderers
+    // (ObstacleRenderer, AerodromeRenderer, NavaidRenderer) — all four
+    // need engine-side re-entry on EGL context loss.
 #if !defined(AVIATION_HOST_BUILD)
     bool ensureGlBuffers() noexcept;
 #endif
+
+private:
     AirspaceStore* store_      = nullptr;
     std::uint32_t  fillProg_   = 0;
     std::uint32_t  outProg_    = 0;
@@ -101,6 +119,15 @@ private:
     // cached so the per-frame draw loop skips the set on missing slots.
     std::int32_t   fillColorLoc_ = -1;
     std::int32_t   outColorLoc_  = -1;
+    // Cached attribute locations, resolved once at link time. Per-frame
+    // glGetAttribLocation on Mali (Samsung device detected via
+    // vendor.mali.config property) returns -1 for a freshly-linked
+    // program that hasn't been bound yet, which silently dropped the
+    // fill pass on the first run. Resolving immediately after link is
+    // the spec-correct behavior and avoids the per-frame driver race.
+    // -1 is cached and the per-frame draw loop skips the slot.
+    std::int32_t   fillPosLoc_   = -1;
+    std::int32_t   outPosLoc_    = -1;
     // Last-frame visible-id count, exposed via lastVisibleCount().
     // Updated by drawFrame() under the same single-thread that owns
     // the GL context; the engine reads it without a lock because the

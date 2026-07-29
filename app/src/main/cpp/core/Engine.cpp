@@ -396,6 +396,21 @@ bool Engine::initGl(std::uint32_t width, std::uint32_t height,
         glState_->ownshipRenderer_->attach(glState_->ownshipStore_);
         glState_->ownshipRenderer_->attachIconAtlas(&glState_->ownshipIconAtlas_);
         glState_->ownshipRenderer_->ensureGlBuffers();
+        // Step 12 fixup — re-upload the four overlay renderers' GL
+        // state against the new EGL context. shutdownGl() detached
+        // (zeroed) the cached program/VAO/VBO handles on each renderer
+        // so the EGL context could die safely; without re-uploading
+        // here, the next drawFrame() per renderer would still see
+        // stale handles from the dead context and glUseProgram /
+        // glDrawArrays would silently no-op, leaving the framebuffer
+        // at the window background (beige) instead of tile imagery +
+        // overlays. Each call is a no-op on the first init because
+        // their ensureGl*() methods early-return when the handles
+        // are still non-zero.
+        glState_->airspaceRenderer_.ensureGlBuffers();
+        glState_->obstacleRenderer_.ensureGlResources();
+        glState_->aerodromeRenderer_.ensureGlResources();
+        glState_->navaidRenderer_.ensureGlResources();
     }
 
     // Construct the TileCache now that we own a GlState pointer. The
@@ -710,10 +725,38 @@ bool Engine::tick(double dtMs) noexcept {
     // `lastVisibleCount()` so we don't re-run the Quadtree query here.
     if (!glState_->airspaceStore_.empty()
         && layerEnabled(LayerId::Airspace)) {
+        // ponytail: temporary diagnostic — confirm the airspace draw
+        // branch is entered and what the renderer reports. Remove once
+        // the first-run airspace bug is fixed.
+        static int tickN = 0;
+        if (tickN < 3) {
+            const auto& r = glState_->airspaceRenderer_;
+            __android_log_print(ANDROID_LOG_INFO, "Engine",
+                "diag tick #%d: branch=entered empty=%d layerOn=%d "
+                "fillProg=%u outProg=%u fillPosLoc=%d outPosLoc=%d "
+                "fillColorLoc=%d lastVisible=%u",
+                tickN,
+                glState_->airspaceStore_.empty() ? 1 : 0,
+                layerEnabled(LayerId::Airspace) ? 1 : 0,
+                r.fillProg(), r.outProg(),
+                r.fillPosLoc(), r.outPosLoc(),
+                r.fillColorLoc(), r.lastVisibleCount());
+            ++tickN;
+        }
         glState_->airspaceRenderer_.drawFrame(snap);
         glState_->visibleAirspaces_.store(
             glState_->airspaceRenderer_.lastVisibleCount());
     } else {
+        // ponytail: temporary diagnostic — log when the gate is closed.
+        static int skipN = 0;
+        if (skipN < 3) {
+            __android_log_print(ANDROID_LOG_INFO, "Engine",
+                "diag tick #%d: branch=SKIPPED empty=%d layerOn=%d",
+                skipN,
+                glState_->airspaceStore_.empty() ? 1 : 0,
+                layerEnabled(LayerId::Airspace) ? 1 : 0);
+            ++skipN;
+        }
         glState_->visibleAirspaces_.store(0);
     }
     // The obstacle overlay must run LAST so the dots + labels land on

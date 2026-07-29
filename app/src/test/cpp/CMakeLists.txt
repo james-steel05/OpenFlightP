@@ -75,18 +75,26 @@ set(HOST_SOURCES
     # AVIATION_HOST_BUILD; host build exercises the VBO build + the
     # rotation math via the public vertexBuf_ member.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipRenderer.cpp"
+    # Step 12 (resumed) — OwnshipIconAtlas loader. CPU-side
+    # validation (dimension cap, RGBA8 memcpy) is host-buildable;
+    # the glTexImage2D upload is gated by AVIATION_HOST_BUILD.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/OwnshipIconAtlas.cpp"
     # Step 12 / Task 2 — OwnshipTracker applies follow + orientation
     # transforms to Camera. No GL.
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/core/OwnshipTracker.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/HgtParser.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/ElevationProvider.cpp"
-    # Step 11 / Task 3 — TerrainColormap is header-only.
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainColormap.hpp"
-    # Step 11 / Task 5 — TerrainMesh is host-buildable (no GL).
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainMesh.cpp"
-    # Step 11 / Task 6 — TerrainRenderer's GL path is gated by
-    # AVIATION_HOST_BUILD; host build exercises only the mesh build.
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain/TerrainRenderer.cpp"
+    # Phase 2 — aerodrome / helistop overlay. Parser + store are pure
+    # logic; the renderer's GL path is gated by AVIATION_HOST_BUILD.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/AerodromeParser.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/AerodromeStore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/AerodromeRenderer.cpp"
+    # Phase 2 follow-up — SDF font loader. CPU-side validation (size
+    # check, glyph-to-cell UV math) is host-buildable; the glTexImage2D
+    # upload path is gated by AVIATION_HOST_BUILD.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/SdfAtlas5x7.cpp"
+    # Phase E — Navaid (VOR/DME/NDB) overlay. Parser + store are pure
+    # logic; the renderer's GL path is gated by AVIATION_HOST_BUILD.
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser/NavaidParser.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo/NavaidStore.cpp"
 )
 
 add_library(aviation_host STATIC ${HOST_SOURCES})
@@ -98,7 +106,6 @@ target_include_directories(aviation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geometry"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/parser"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/geo"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../main/cpp/terrain"
     # app/src/test/cpp -> app/src/test -> app/src -> app -> repo root
     # -> third_party/earcut/include
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/earcut/include"
@@ -136,10 +143,6 @@ add_test(NAME openair_parse_test COMMAND openair_parse_test)
 add_executable(webmercator_test webmercator_test.cpp)
 target_link_libraries(webmercator_test PRIVATE aviation_host)
 add_test(NAME webmercator_test COMMAND webmercator_test)
-
-add_executable(hgt_parser_test hgt_parser_test.cpp)
-target_link_libraries(hgt_parser_test PRIVATE aviation_host)
-add_test(NAME hgt_parser_test COMMAND hgt_parser_test)
 
 add_executable(vertex_buffer_test vertex_buffer_test.cpp)
 target_link_libraries(vertex_buffer_test PRIVATE aviation_host)
@@ -321,6 +324,18 @@ add_executable(camera_y_drift_e2e_test camera_y_drift_e2e_test.cpp)
 target_link_libraries(camera_y_drift_e2e_test PRIVATE aviation_host)
 add_test(NAME camera_y_drift_e2e_test COMMAND camera_y_drift_e2e_test)
 
+# Icon-vs-tile projection agreement. The icon (Camera::worldToScreen)
+# and the tiles (Camera::worldToClip + viewport transform) MUST land
+# at the same screen pixel for the same world point on non-square
+# viewports. Catches the bug where the icon used scale*width/4 for
+# BOTH X and Y px-per-world-unit but the tiles use scale*height/4
+# for Y.
+add_executable(camera_icon_tile_agreement_test
+               camera_icon_tile_agreement_test.cpp)
+target_link_libraries(camera_icon_tile_agreement_test PRIVATE aviation_host)
+add_test(NAME camera_icon_tile_agreement_test
+         COMMAND camera_icon_tile_agreement_test)
+
 # Step 10 / Task 2 — ObstacleStore bbox query test (5 synthetic obstacles).
 add_executable(obstacle_bbox_test obstacle_bbox_test.cpp)
 target_link_libraries(obstacle_bbox_test PRIVATE aviation_host)
@@ -337,49 +352,37 @@ add_executable(obstacle_label_atlas_test obstacle_label_atlas_test.cpp)
 target_link_libraries(obstacle_label_atlas_test PRIVATE aviation_host)
 add_test(NAME obstacle_label_atlas_test COMMAND obstacle_label_atlas_test)
 
-# Step 11 / Task 3 — TerrainColormap 6-stop lookup test (no GL, no Engine).
-add_executable(terrain_colormap_test terrain_colormap_test.cpp)
-target_link_libraries(terrain_colormap_test PRIVATE aviation_host)
-add_test(NAME terrain_colormap_test COMMAND terrain_colormap_test)
-
-# Step 11 / Task 4 — ElevationProvider::visibleTileKeys + 128x128 downsample.
-add_executable(terrain_visible_tile_keys_test terrain_visible_tile_keys_test.cpp)
-target_link_libraries(terrain_visible_tile_keys_test PRIVATE aviation_host)
-add_test(NAME terrain_visible_tile_keys_test COMMAND terrain_visible_tile_keys_test)
-
-# Step 11 / review C2 — queryElevationFromDownsampled nearest-neighbour
-# lookup over the pre-baked 128×128 downsample. Verifies the downsample
-# is actually consumed by the engine (not just stored).
-add_executable(terrain_downsampled_lookup_test terrain_downsampled_lookup_test.cpp)
-target_link_libraries(terrain_downsampled_lookup_test PRIVATE aviation_host)
-add_test(NAME terrain_downsampled_lookup_test COMMAND terrain_downsampled_lookup_test)
-
-# Step 11 / Task 5 — TerrainMesh::build adaptive-density mesh.
-add_executable(terrain_mesh_build_test terrain_mesh_build_test.cpp)
-target_link_libraries(terrain_mesh_build_test PRIVATE aviation_host)
-# Step 11 / Task 5 — TerrainMesh holds an ~11 MiB BSS-resident vertex
-# + index buffer as direct class members (per brief). Stack-allocating
-# the mesh in the test overflows the MinGW default 1 MiB stack, so
-# bump the linker's reserved stack to 16 MiB for this test only.
-if(MINGW)
-    target_link_options(terrain_mesh_build_test PRIVATE -Wl,--stack,16777216)
-endif()
-add_test(NAME terrain_mesh_build_test COMMAND terrain_mesh_build_test)
-
 # Step 12 / Task 1 — OwnshipStore round-trip + concurrent-writer test.
 add_executable(ownship_store_test ownship_store_test.cpp)
 target_link_libraries(ownship_store_test PRIVATE aviation_host)
 add_test(NAME ownship_store_test COMMAND ownship_store_test)
 
 # Step 12 (resumed) — OwnshipRenderer host-buildable test. Verifies
-# the 21-vertex VBO contents + role distribution + drawFrame
-# edge cases (off-screen, invalid, no store). The GL draw path
-# is exercised on-device.
+# the 4-vert textured-quad VBO contents + drawFrame edge cases
+# (off-screen, invalid, no store, no atlas, atlas with no data).
+# The GL draw path is exercised on-device.
 add_executable(ownship_renderer_draw_diamond_test
                ownship_renderer_draw_diamond_test.cpp)
 target_link_libraries(ownship_renderer_draw_diamond_test PRIVATE aviation_host)
 add_test(NAME ownship_renderer_draw_diamond_test
          COMMAND ownship_renderer_draw_diamond_test)
+
+# Step 12 (resumed) — OwnshipIconAtlas loader tests. Pure-logic;
+# the GL body is compiled out on host.
+add_executable(ownship_icon_atlas_test ownship_icon_atlas_test.cpp)
+target_link_libraries(ownship_icon_atlas_test PRIVATE aviation_host)
+add_test(NAME ownship_icon_atlas_test COMMAND ownship_icon_atlas_test)
+
+# Step 12 (resumed) — smoke test that the real ownship_icon.png
+# asset decodes + populates the OwnshipIconAtlas data path.
+# argv[1] = path to the real PNG. Mirrors the obstacle / navaid
+# real-asset test pattern (no add_test()).
+add_executable(ownship_icon_real_asset_test ownship_icon_real_asset_test.cpp)
+target_link_libraries(ownship_icon_real_asset_test PRIVATE
+    aviation_host
+    png_decoder_host_libs
+    ${ZLIB_LIB}
+)
 
 # Step 12 / Task 2 — OwnshipTracker smooth-follow + framerate-independence.
 add_executable(ownship_tracker_smooth_follow_test ownship_tracker_smooth_follow_test.cpp)
@@ -412,3 +415,59 @@ add_test(NAME tile_provider_url_flip_test COMMAND tile_provider_url_flip_test)
 # know the asset location).
 add_executable(obstacle_real_asset_parse_test obstacle_real_asset_parse_test.cpp)
 target_link_libraries(obstacle_real_asset_parse_test PRIVATE aviation_host)
+
+# Phase 2 — AerodromeStore parse + Quadtree-index + nearestInRadius
+# (CSV-driven, no GL, no Engine).
+add_executable(aerodrome_store_test aerodrome_store_test.cpp)
+target_link_libraries(aerodrome_store_test PRIVATE aviation_host)
+add_test(NAME aerodrome_store_test COMMAND aerodrome_store_test)
+
+# Phase 2 — tap-to-inspect screen-space pick (mirrors
+# Engine::nearestAerodrome without the Engine). Verifies the
+# Quadtree walk + re-projection picks the closest facility
+# within a 40 px radius and misses outside it.
+add_executable(aerodrome_nearest_test aerodrome_nearest_test.cpp)
+target_link_libraries(aerodrome_nearest_test PRIVATE aviation_host)
+add_test(NAME aerodrome_nearest_test COMMAND aerodrome_nearest_test)
+
+# Phase 2 (VFR chart styling) — outlined-glyph rasterizer. Verifies
+# the new Glyph5x7::rasterizeAllOutlined helper paints fg on the
+# original on-pixels and outline on the 1-px dilation, leaving
+# far-off pixels transparent.
+add_executable(aerodrome_label_outline_test aerodrome_label_outline_test.cpp)
+target_link_libraries(aerodrome_label_outline_test PRIVATE aviation_host)
+add_test(NAME aerodrome_label_outline_test COMMAND aerodrome_label_outline_test)
+
+# Phase 2 (VFR chart styling) — packGlyphForShader bit-reversal
+# lock-in was removed in Phase 2 follow-up. The SDF atlas is baked
+# in the correct orientation by app/scripts/sdf_atlas_gen.py and
+# the C++ side reads it without bit-twiddling. The new lock-in
+# test (sdf_atlas_loader_test, below) covers the pre-baked atlas
+# instead.
+
+# Phase 2 follow-up — SdfAtlas5x7 loader test. Verifies the CPU-side
+# validation (size check, glyph-to-cell UV math, "isReady" without
+# GL), and pins the orientation of the pre-baked atlas (cell (0,0)
+# is glyph '0' with the top arc facing up — the same orientation the
+# device's AerodromeRenderer label path will sample).
+add_executable(sdf_atlas_loader_test sdf_atlas_loader_test.cpp)
+target_link_libraries(sdf_atlas_loader_test PRIVATE aviation_host)
+add_test(NAME sdf_atlas_loader_test COMMAND sdf_atlas_loader_test)
+
+# Phase E — NavaidStore parse + Quadtree-index + nearestInRadius
+# (CSV-driven, no GL, no Engine). Mirrors aerodrome_store_test.
+add_executable(navaid_store_test navaid_store_test.cpp)
+target_link_libraries(navaid_store_test PRIVATE aviation_host)
+add_test(NAME navaid_store_test COMMAND navaid_store_test)
+
+# Phase E — NavaidParser edge cases (empty, missing cols, bad lat/lon).
+add_executable(navaid_parser_test navaid_parser_test.cpp)
+target_link_libraries(navaid_parser_test PRIVATE aviation_host)
+add_test(NAME navaid_parser_test COMMAND navaid_parser_test)
+
+# Phase E — real ZA-navaids.csv asset smoke test. Asserts known VOR /
+# VOR-DME / NDB are present and the Quadtree query returns the right
+# ids in a tight bbox around JNB.
+add_executable(navaid_real_asset_test navaid_real_asset_test.cpp)
+target_link_libraries(navaid_real_asset_test PRIVATE aviation_host)
+add_test(NAME navaid_real_asset_test COMMAND navaid_real_asset_test)

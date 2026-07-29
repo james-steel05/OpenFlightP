@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Single legend row. 56dp tall, full width, horizontal layout:
+    [ swatch 24x24 | title | subtitle ].
+
+    The title + subtitle are vertically stacked in the right column
+    so a one-line title + a smaller one-line description fit cleanly.
+    The swatch is a plain View (not a TextView) — MainActivity sets
+    the background tint per row to match the engine colour.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp"
+    android:minHeight="56dp">
+
+    <!--
+        Colour swatch. 24x24 dp, square, rounded 4dp corners. The
+        activity sets a ColorDrawable tint via keyRowSwatch(id) →
+        view.setBackgroundTintList(ColorStateList.valueOf(color)).
+    -->
+    <View
+        android:id="@+id/key_row_swatch"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:background="@drawable/key_swatch_bg" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="16dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/key_row_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp"
+            android:fontFamily="sans-serif-medium"
+            android:text="—" />
+
+        <TextView
+            android:id="@+id/key_row_subtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#FFAAAAAA"
+            android:textSize="12sp"
+            android:fontFamily="sans-serif"
+            android:text="—" />
+
+    </LinearLayout>
+
+</LinearLayout>

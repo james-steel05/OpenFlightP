@@ -72,9 +72,18 @@ public:
     // GL-thread-only. Read on the same thread that called drawFrame().
     std::uint32_t lastVisibleCount() const noexcept { return lastVisibleCount_; }
 
-private:
+    // Re-link dot + label programs and rebuild their VAOs/VBOs against
+    // the current EGL context. Called by Engine::initGl on re-entry
+    // after a context-loss cycle (shutdownGl detaches the cached
+    // handles; this re-uploads them). Idempotent: early-returns when
+    // the handles are still non-zero, so it is also safe to call on
+    // first init.
 #if !defined(AVIATION_HOST_BUILD)
     bool ensureGlResources() noexcept;
+#endif
+
+private:
+#if !defined(AVIATION_HOST_BUILD)
     void drawDots(const Camera& camera, std::size_t n, bool debug) noexcept;
     void drawLabels(const Camera& camera, std::size_t n, bool debug) noexcept;
 #endif

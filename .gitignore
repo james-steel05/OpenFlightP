@@ -26,6 +26,66 @@ Mil Flight Mission Planner/SOF_*.csv
 *.hgt
 *.zip
 
-# Step 11 terrain bundling: keep NASADEM HGTs out of source.
-build-cache/terrain/
-app/src/main/assets/terrain/
+# Host-side test build artefacts (Step 4).
+app/src/test/cpp/build/
+build-host/
+build.out
+app/src/test/cpp/*.exe
+
+# Local diagnostic scratch — logcat captures, adb screenshots,
+# window dumps, and one-off test rigs. Generated during
+# on-device debugging; never intended for source control.
+logcat_*.log
+*.png
+!/mipmap-*/ic_launcher*.png
+!/mipmap-*/ic_launcher_foreground.png
+!docs/**/*.png
+!app/src/main/res/mipmap-*/ic_launcher*.png
+!app/src/main/res/mipmap-*/ic_launcher_foreground.png
+window_dump.xml
+tmp/
+verify_*/
+lagScreens/
+lagScreens2/
+lagScreens3/
+long_pan/
+slow_pan/
+pan_test/
+obs_test/
+zoom_test/
+verify_fix/
+final_check*.png
+final_fix.png
+final_clean.png
+fresh.png
+topleft*.png
+top_zoom15.png
+test_zoom15*.png
+zoom15_*.png
+zoom15_crop.png
+test_emul*.png
+center.png
+clean.png
+clean_final.png
+corner.png
+dot_region.png
+final.png
+labels_close.png
+now*.png
+ofp_*.png
+panned.png
+pan.png
+test_fix.png
+zoomed.png
+whatsapp.txt
+
+# Captures & IDE noise not already covered above.
+captures/
+.gradle/
+.idea/deviceManager.xml
+.idea/vcs.xml
+
+# Local tooling & tracker files.
+check_apk.ps1
+DEBUG_LOGGING_TRACKER.md
+app/scripts/__pycache__/

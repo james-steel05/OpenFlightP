@@ -1,13 +1,15 @@
 // obstacle_label_atlas_test.cpp — pure-logic test for ObstacleLabelAtlas.
 //
-// Exercises only the host-buildable half: constants + glyphIndex().
-// The GL upload (init() + drawText) is NDK-only and tested on-device.
+// Exercises only the host-buildable half: constants + glyphIndex() +
+// Glyph5x7::rasterizeAll() per-glyph coverage. The GL upload
+// (init() + drawText) is NDK-only and tested on-device.
 
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 
+#include "geo/Glyph5x7.hpp"
 #include "geo/ObstacleLabelAtlas.hpp"
 
 using aviation::geo::ObstacleLabelAtlas;
@@ -74,6 +76,65 @@ int main() {
     // (8) init() is a no-op on host (returns false; isReady() stays false).
     CHECK(!atlas.init(), "init() is no-op on host");
     CHECK(!atlas.isReady(), "atlas still not ready after host no-op init()");
+
+    // (9) Per-glyph coverage (Step 10 follow-up). Rasterize the
+    //     hand-coded 5x7 font and inspect each of the 40 cells:
+    //     * index 0 is '0' (also the fallback for unknown chars)
+    //     * indices 1..9 are '1'..'9'
+    //     * indices 10..35 are 'A'..'Z'
+    //     * indices 36..39 are '_' '-' '.' ' '
+    //     Every non-space cell must have at least one on-pixel.
+    //     Index 39 (' ') is intentionally blank.
+    //
+    //   Cell layout: 16x16 per glyph. 5x7 glyph at (col 5..9, row 4..10).
+    //   On-pixels are RGBA = (255, 255, 255, 255).
+    {
+        std::uint8_t pix[ObstacleLabelAtlas::kAtlasSizePx *
+                         ObstacleLabelAtlas::kAtlasSizePx * 4];
+        aviation::geo::rasterizeAll(pix);
+
+        constexpr std::size_t kCell = ObstacleLabelAtlas::kGlyphSizePx;
+        constexpr std::size_t kAtlas = ObstacleLabelAtlas::kAtlasSizePx;
+        constexpr std::size_t kGX = 5;  // glyph x offset within cell
+        constexpr std::size_t kGY = 4;  // glyph y offset within cell
+
+        auto onPixels = [&](std::size_t gi) -> int {
+            const std::size_t cellX = (gi % 16) * kCell;
+            const std::size_t cellY = (gi / 16) * kCell;
+            int count = 0;
+            for (std::size_t row = 0; row < 7; ++row) {
+                for (std::size_t col = 0; col < 5; ++col) {
+                    const std::size_t px = cellX + kGX + col;
+                    const std::size_t py = cellY + kGY + row;
+                    const std::size_t idx = (py * kAtlas + px) * 4;
+                    if (pix[idx + 3] != 0) ++count;
+                }
+            }
+            return count;
+        };
+
+        // ' ' (index 39) is intentionally blank — it's a space
+        // character, not the placeholder. Every other cell MUST
+        // have at least one on-pixel; otherwise a glyph is
+        // missing/blank and labels will read as gaps.
+        for (std::size_t gi = 0; gi < ObstacleLabelAtlas::kNumGlyphs; ++gi) {
+            const int got = onPixels(gi);
+            if (gi == 39) {
+                // Space — on-pixel count must be exactly 0.
+                if (got != 0) {
+                    std::fprintf(stderr, "FAIL: space (glyph 39) should be blank, "
+                                "got %d on-pixels\n", got);
+                    ++g_failures;
+                }
+                continue;
+            }
+            if (got < 1) {
+                std::fprintf(stderr, "FAIL: glyph %zu has ZERO on-pixels "
+                            "(blank?)\n", gi);
+                ++g_failures;
+            }
+        }
+    }
 
     if (g_failures) { std::fprintf(stderr, "%d failure(s)\n", g_failures); return 1; }
     std::fprintf(stdout, "obstacle_label_atlas_test: all checks passed\n");

@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Key / legend side-drawer panel. Anchored to the right edge of
+    the parent FrameLayout; starts off-screen (translationX = width)
+    and slides in when show() is called. Sits above the GL surface
+    and the top-right menu button. Touch on the panel is consumed
+    (no fall-through to the map). Tap outside the panel (the
+    scrim_ view) dismisses it.
+
+    Width is 85% of the parent so the user can still see a strip of
+    the underlying map behind the panel for context.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/key_panel_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:visibility="gone"
+    android:clickable="true"
+    android:focusable="true">
+
+    <!--
+        Scrim — semi-transparent black covering the area NOT covered
+        by the panel. Click to dismiss. Sits below the panel via
+        layout order; the panel itself is added programmatically so
+        it can be the right width.
+    -->
+    <View
+        android:id="@+id/key_panel_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#80000000"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <!--
+        The actual panel. Width 85% of parent, full height, white
+        background, scrollable content. The close button is a small
+        X in the top-right; the title sits to the left of it.
+    -->
+    <LinearLayout
+        android:id="@+id/key_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:orientation="vertical"
+        android:background="#FF101418"
+        android:elevation="8dp"
+        android:clickable="true"
+        android:focusable="true">
+
+        <!-- Header bar: title + close button. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="8dp"
+            android:background="#FF1B2128">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Map Key"
+                android:textColor="#FFFFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/key_panel_close"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#FFCCCCCC"
+                android:textSize="20sp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="Close" />
+
+        </LinearLayout>
+
+        <!--
+            Scrollable legend. Each section is a header TextView
+            followed by a vertical LinearLayout of <include> rows.
+            Kept in a single ScrollView so the whole thing scrolls
+            smoothly even on small screens.
+        -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fadingEdge="vertical"
+            android:fadingEdgeLength="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="8dp"
+                android:paddingBottom="24dp">
+
+                <!-- =========== AIRSPACE =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Airspace" />
+
+                <include
+                    android:id="@+id/key_row_A"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_B"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_C"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_D"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_R"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_P"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_Q"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_G"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_T"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_W"
+                    layout="@layout/item_key_row" />
+
+                <!-- =========== OBSTACLES =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Obstacles" />
+
+                <!--
+                    Label format explainer. Sits at the top of the
+                    Obstacles section (right under the header, above
+                    the type swatches) so the user sees how labels
+                    read before scanning the colours. See
+                    item_key_explainer_row.xml.
+                -->
+                <include
+                    android:id="@+id/key_row_label_format"
+                    layout="@layout/item_key_explainer_row" />
+
+                <include
+                    android:id="@+id/key_row_tower"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_monopole"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_wind"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_mast"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_antenna"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_pole"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_chimney"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_building"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_pylon"
+                    layout="@layout/item_key_row" />
+
+                <!-- =========== AERODROMES =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Aerodromes &amp; Helistops" />
+
+                <include
+                    android:id="@+id/key_row_aerodrome"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_helistop"
+                    layout="@layout/item_key_row" />
+
+                <!-- =========== NAVAIDS =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Navaids" />
+
+                <include
+                    android:id="@+id/key_row_vor"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_vordme"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_dme"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_ndb"
+                    layout="@layout/item_key_row" />
+                <include
+                    android:id="@+id/key_row_tacan"
+                    layout="@layout/item_key_row" />
+
+                <!-- =========== OWNSHIP =========== -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Ownship" />
+
+                <include
+                    android:id="@+id/key_row_ownship"
+                    layout="@layout/item_key_row" />
+
+            </LinearLayout>
+
+        </ScrollView>
+
+    </LinearLayout>
+
+</FrameLayout>

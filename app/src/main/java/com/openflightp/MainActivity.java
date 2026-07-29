@@ -132,6 +132,14 @@ public class MainActivity extends AppCompatActivity {
 
     private static final long OVERLAY_REFRESH_MS = 100L;
 
+    // Last-known-location staleness threshold for the camera seed.
+    // Cached fixes older than this are ignored to avoid snapping the
+    // camera to a foreign location on first frame. The live
+    // onLocationChanged callback will overwrite this with the real fix
+    // via follow-mode within seconds, so the threshold only matters
+    // for the first-frame visual.
+    private static final long LAST_KNOWN_MAX_AGE_MS = 5L * 60L * 1000L;
+
     // Step 12 — ownship tracking lifecycle.
     private static final int REQ_LOCATION = 1001;
     private LocationProvider locationProvider;
@@ -156,6 +164,12 @@ public class MainActivity extends AppCompatActivity {
     private static final String K_OWN_ALT      = "ownAlt";
     private static final String K_FOLLOW_MODE  = "followMode";
     private static final String K_ORIENT_MODE  = "orientMode";
+    // ponytail: workaround for first-run airspace fill bug (see memory
+    // first-run-airspace-fill-unsolved.md). Triggers a one-shot
+    // recreate() after the first permission grant so the airspace
+    // overlay re-runs the initGl -> ensureGlBuffers path. Adds when the
+    // root cause is identified and the workaround can be removed.
+    private static final String K_FIRST_RUN_DONE = "firstRunDone";
 
     // Snapshot of last-known camera + ownship, loaded in onCreate from
     // SharedPreferences and re-applied to the engine once initGl has
@@ -695,27 +709,37 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
 
-        // Step 8: seed the camera. Default to lat -30.5595, lon 22.9375
-        // (zoom 12) on first launch; otherwise restore the last-known
-        // position from SharedPreferences so the user returns to the
-        // same view across HOME→resume cycles that recreate the
-        // activity (e.g. developer "don't keep activities" or low-
-        // memory kill). The restore happens via the JNI call below
-        // BEFORE mapGl.onResume() so the pending-camera cache inside
-        // Engine::initGl() picks it up.
-        final double seedLat  = hasPersistedCamera_
-            ? (double) persistedCameraLat_
-            : -30.5595;
-        final double seedLon  = hasPersistedCamera_
-            ? (double) persistedCameraLon_
-            : 22.9375;
-        final double seedZoom = hasPersistedCamera_
-            ? (double) persistedCameraZoom_
-            : 12.0;
+        // Step 8: seed the camera. Priority:
+        //   1. persisted camera — user has used the app, restore last view.
+        //   2. fresh last-known GPS fix — first run, snap to user location.
+        //   3. default south-africa — no signal, fall back.
+        // The seed runs via the JNI call below BEFORE mapGl.onResume()
+        // so the pending-camera cache inside Engine::initGl() picks it up.
+        double seedLat, seedLon, seedZoom;
+        String seedSource;
+        if (hasPersistedCamera_) {
+            seedLat = (double) persistedCameraLat_;
+            seedLon = (double) persistedCameraLon_;
+            seedZoom = (double) persistedCameraZoom_;
+            seedSource = "persisted";
+        } else {
+            double[] gps = tryLastKnownLocation();
+            if (gps != null) {
+                seedLat = gps[0];
+                seedLon = gps[1];
+                seedZoom = 12.0;
+                seedSource = "lastKnown";
+            } else {
+                seedLat = -30.5595;
+                seedLon = 22.9375;
+                seedZoom = 12.0;
+                seedSource = "default";
+            }
+        }
         nativeSetCamera(seedLat, seedLon, seedZoom);
         android.util.Log.i("OpenFlightP",
-            "onResume camera seed: lat=" + seedLat +
-            " lon=" + seedLon + " zoom=" + seedZoom);
+            "onResume camera seed: src=" + seedSource +
+            " lat=" + seedLat + " lon=" + seedLon + " zoom=" + seedZoom);
 
         // Restore the persisted ownship pose (if any) so the engine's
         // first tick after resume shows the same position, heading,
@@ -841,9 +865,14 @@ public class MainActivity extends AppCompatActivity {
         // rebuild the same view. We parse the same state strings the
         // status overlay uses — no new JNI exports needed.
         //
-        // The ownship-clear at the bottom of onPause is INTENTIONALLY
-        // after this read: we want to capture the last GPS-known pose,
-        // not the (0,0,invalid) reset we're about to push for shutdown.
+        // The ownship state is captured here from the live engine so
+        // a full app kill (low-memory, user swipes away) can restore
+        // the chevron on the next cold launch. We do NOT zero the
+        // engine's ownship state here — on HOME→resume the next
+        // onResume must read the still-live state, not start over.
+        // The species-of-cold-start that needs the (0,0,invalid) reset
+        // is handled by the system killing the process, which naturally
+        // discards the in-memory state.
         final String camStr = nativeCameraState();
         final String ownStr = nativeOwnshipState();
         savePersistedState(camStr, ownStr);
@@ -874,8 +903,6 @@ public class MainActivity extends AppCompatActivity {
         if (locationProvider != null) {
             locationProvider.onPause();
         }
-        nativeSetOwnship(0.0, 0.0, 0.0, 0.0, false);
-        nativeSetOwnshipAltitude(0.0);
 
         super.onPause();
     }
@@ -983,6 +1010,35 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * Synchronous lookup of the OS's cached GPS fix. Returns {lat, lon}
+     * if a fresh (within LAST_KNOWN_MAX_AGE_MS) fix is available and
+     * permission is granted, otherwise null. Tries GPS first, then
+     * NETWORK. null is the signal to fall back to the default camera.
+     */
+    private double[] tryLastKnownLocation() {
+        if (locationProvider == null || !locationProvider.hasPermission()) {
+            return null;
+        }
+        android.location.LocationManager lm =
+            (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm == null) return null;
+        try {
+            long now = System.currentTimeMillis();
+            for (String provider : new String[] {
+                    android.location.LocationManager.GPS_PROVIDER,
+                    android.location.LocationManager.NETWORK_PROVIDER }) {
+                android.location.Location loc = lm.getLastKnownLocation(provider);
+                if (loc == null) continue;
+                if (now - loc.getTime() > LAST_KNOWN_MAX_AGE_MS) continue;
+                return new double[] { loc.getLatitude(), loc.getLongitude() };
+            }
+        } catch (SecurityException ignored) {
+            // permission revoked between hasPermission() and now; fall back.
+        }
+        return null;
+    }
+
     private void onOwnshipFromGps(double lat, double lon, double headingDeg,
                                   double speedMps, double altitudeMSLFt,
                                   boolean valid) {
@@ -1012,6 +1068,32 @@ public class MainActivity extends AppCompatActivity {
                 // a button, even though followMode/orientationMode are 1.
                 nativeSetFollowMode(followMode);
                 nativeSetOrientationMode(orientationMode);
+
+                // First-run airspace fill workaround (re-applied).
+                // The root cause is still unfixed in C++; this is the
+                // empirically-working workaround: schedule a recreate()
+                // to re-run the airspace initGl path so the overlay
+                // programs link against a fresh EGL context that is
+                // happy to render. Guard: call nativeShutdownGl()
+                // BEFORE recreate() so the GL thread terminates
+                // cleanly before activity destruction — without this
+                // the GL thread fires one more frame between the
+                // recreate() schedule and onPause, dereferencing a
+                // half-deleted tileCache_ and SIGSEGV-ing. The
+                // K_FIRST_RUN_DONE flag ensures the workaround runs at
+                // most once per fresh install.
+                android.content.SharedPreferences prefs =
+                        getSharedPreferences(PREFS, MODE_PRIVATE);
+                if (!prefs.getBoolean(K_FIRST_RUN_DONE, false)) {
+                    prefs.edit().putBoolean(K_FIRST_RUN_DONE, true).apply();
+                    try {
+                        nativeShutdownGl();
+                    } catch (Throwable t) {
+                        // ponytail: GL already torn down by onPause;
+                        // recreate() will still proceed and rebuild.
+                    }
+                    recreate();
+                }
             }
             updateFollowButtonLabel();
         }

@@ -10,6 +10,7 @@
 
 package com.openflightp;
 
+import android.util.Log;
 import androidx.annotation.NonNull;
 
 import java.io.ByteArrayOutputStream;
@@ -20,6 +21,8 @@ import java.net.URL;
 
 public class HttpClient {
 
+    private static final String TAG = "AviationHttp";
+
     /** Hard cap on the response body size. 4 MB. */
     public static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -27,9 +30,23 @@ public class HttpClient {
     public static final int READ_CHUNK_BYTES = 16 * 1024;
 
     /**
+     * Identifying User-Agent. OSM's tile usage policy
+     * (https://operations.osmfoundation.org/policies/tiles/) requires a
+     * unique UA that includes a contact — we set the app name + version
+     * so the policy is satisfied and the request is not rejected with
+     * 403. The email is a placeholder; replace with a real one in
+     * production builds.
+     */
+    private static final String USER_AGENT =
+            "OpenFlightP/1.0 (https://github.com/openflightp; contact@openflightp.example)";
+
+    /**
      * Fetches a URL and returns the raw response body bytes. Returns an
      * empty array on any error — the native caller treats empty as a
      * fetch failure and surfaces the gap to the tile pipeline.
+     *
+     * <p>Logs the URL, HTTP response code, and byte count at INFO level
+     * so developers can verify the download pipeline from {@code logcat}.
      */
     public byte[] fetch(@NonNull String urlString) {
         HttpURLConnection conn = null;
@@ -41,9 +58,15 @@ public class HttpClient {
             conn.setReadTimeout(8_000);
             conn.setRequestMethod("GET");
             conn.setInstanceFollowRedirects(true);
+            // Identify the app to the upstream tile server — required by
+            // OSM's tile usage policy; without this we get HTTP 403.
+            conn.setRequestProperty("User-Agent", USER_AGENT);
 
             final int code = conn.getResponseCode();
+            Log.i(TAG, "[HTTP] " + code + "  " + urlString);
+
             if (code < 200 || code >= 300) {
+                Log.w(TAG, "  -> HTTP " + code + " (non-2xx); returning empty");
                 return new byte[0];
             }
             in = conn.getInputStream();
@@ -54,12 +77,16 @@ public class HttpClient {
             while ((n = in.read(buf)) > 0) {
                 total += n;
                 if (total > MAX_RESPONSE_BYTES) {
+                    Log.w(TAG, "  -> body exceeds " + MAX_RESPONSE_BYTES + " bytes; truncating");
                     return new byte[0];
                 }
                 out.write(buf, 0, n);
             }
-            return out.toByteArray();
+            final byte[] result = out.toByteArray();
+            Log.i(TAG, "  -> " + result.length + " bytes");
+            return result;
         } catch (IOException e) {
+            Log.e(TAG, "  -> IOException: " + e.getMessage() + "  url=" + urlString);
             return new byte[0];
         } finally {
             if (in != null)  try { in.close();  } catch (IOException ignored) {}

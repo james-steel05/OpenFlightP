@@ -29,6 +29,7 @@
 
 #if !defined(AVIATION_HOST_BUILD)
 #include <GLES3/gl3.h>
+#include <android/log.h>
 #endif
 
 namespace aviation::geo {
@@ -38,19 +39,33 @@ constexpr std::uint8_t kFillAlpha    = 32;   // ~0.125 * 255 — lighter so the 
 constexpr std::uint8_t kOutlineAlpha = 255;
 
 Rgba8 fillFor(char c) noexcept {
+    // OpenAir class-code -> RGBA fill colour. Alpha is fixed at
+    // kFillAlpha so the underlying tile map shows through. Each row
+    // is the user's chosen colour for that class code; the case
+    // labels match the bytes that AirspaceStore stores verbatim from
+    // the OpenAir input. TMA airspaces carry class code 'T' and get
+    // a distinct shade of purple from class 'C'.
     switch (c) {
-        case 'A': case 'B': case 'C': case 'D': case 'T':
-            return {  0, 200, 255, kFillAlpha };
+        case 'A':
+            return {229,  57,  53, kFillAlpha };  // red
+        case 'B':
+            return { 25, 118, 210, kFillAlpha };  // dark blue
+        case 'C':
+            return {156,  39, 176, kFillAlpha };  // deep purple
+        case 'D':
+            return {  3, 169, 244, kFillAlpha };  // light blue
+        case 'T':
+            return {186, 104, 200, kFillAlpha };  // lavender (TMA)
         case 'R':
-            return {220,   0, 220, kFillAlpha };
+            return {139,   0,   0, kFillAlpha };  // dark red
         case 'P':
-            return {255,   0,   0, kFillAlpha };
+            return {229,  57,  53, kFillAlpha };  // red (same as A)
         case 'Q':
-            return {255, 255,   0, kFillAlpha };
+            return {245, 124,   0, kFillAlpha };  // orange
         case 'G':
-            return {255, 140,   0, kFillAlpha };
+            return {104, 159,  56, kFillAlpha };  // olive green
         case 'W':
-            return {180, 180, 180, kFillAlpha };
+            return {180, 180, 180, kFillAlpha };  // grey
         default:
             return {180, 180, 180, kFillAlpha };
     }
@@ -153,11 +168,17 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     lastVisibleCount_ = static_cast<std::uint32_t>(ids_.size());
     if (ids_.empty()) return true;
 
-    // Resolve the attribute locations once per frame (they're constants
-    // for the program lifetime but cheap to query, and we already have
-    // the programs bound).
-    const GLint fillPosLoc = glGetAttribLocation(fillProg_, "a_pos");
-    const GLint outPosLoc  = glGetAttribLocation(outProg_,  "a_pos");
+#if !defined(AVIATION_HOST_BUILD)
+    static int diagN = 0;
+#endif
+
+    // Attribute locations are cached at link time (see ensureGlBuffers).
+    // Per-frame glGetAttribLocation on Mali returns -1 for a freshly
+    // linked program that hasn't been bound yet, which silently dropped
+    // the fill pass on the first run. The cached values are constant
+    // for the program's lifetime.
+    const GLint fillPosLoc = fillPosLoc_;
+    const GLint outPosLoc  = outPosLoc_;
 
     // Step 9 review: enable alpha blending so the translucent fill
     // (alpha 32/255) actually shows the underlying tile map through.
@@ -192,12 +213,27 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
         const std::size_t polyN = std::min(rec.airspace.polygon.size(),
             static_cast<std::size_t>(
                 aviation::parser::kMaxAirspaceVertices));
+#if !defined(AVIATION_HOST_BUILD)
+        // ponytail: projection-bounds diagnostic — log the first
+        // vertex of the first visible polygon per tick so we can
+        // confirm whether clip-space values land inside [-1, +1].
+        bool loggedFirst = false;
+#endif
         for (std::size_t i = 0; i < polyN; ++i) {
             const auto& v = rec.airspace.polygon[i];
             double cx = 0.0, cy = 0.0;
             camera.worldToClip(v.lat, v.lon, cx, cy);
             vertexBuf_[2 * i    ] = static_cast<float>(cx);
             vertexBuf_[2 * i + 1] = static_cast<float>(cy);
+#if !defined(AVIATION_HOST_BUILD)
+            if (!loggedFirst && diagN < 3) {
+                __android_log_print(ANDROID_LOG_INFO, "AirspaceRenderer",
+                    "diag proj #%d: id=%u v0=(lat=%.4f,lon=%.4f) -> "
+                    "(cx=%.4f, cy=%.4f)",
+                    diagN, id, v.lat, v.lon, cx, cy);
+                loggedFirst = true;
+            }
+#endif
         }
         glVertexAttribPointer(static_cast<GLuint>(fillPosLoc), 2,
                               GL_FLOAT, GL_FALSE, 0,
@@ -208,6 +244,17 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
                        static_cast<GLsizei>(rec.indices.size()),
                        GL_UNSIGNED_INT,
                        rec.indices.data());
+#if !defined(AVIATION_HOST_BUILD)
+        if (diagN < 3) {
+            __android_log_print(ANDROID_LOG_INFO, "AirspaceRenderer",
+                "diag draw #%d: id=%u idxCount=%u classCode=%c "
+                "fillProg=%u outProg=%u fillPosLoc=%d",
+                diagN, id,
+                static_cast<unsigned>(rec.indices.size()),
+                rec.airspace.classCode,
+                fillProg_, outProg_, fillPosLoc);
+        }
+#endif
     }
     if (fillPosLoc >= 0) {
         glDisableVertexAttribArray(static_cast<GLuint>(fillPosLoc));
@@ -231,17 +278,22 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     // solid (alpha 255) border.
     //
     // Miter join: the bisector of (ePrev, eNext) is the correct normal
-    // for a sharp miter. We clamp the miter length to 4x the half-width
-    // (miter-limit ≈ 4 is a common cartographic choice) and fall back
-    // to a bevel when the corner is too acute — the inner/outer ring
-    // is interrupted and a flat cap closes the gap. The bevel uses the
-    // normals of the two adjacent edges directly. Implementation: for
-    // the simple case we extrude both rings; for bevels we skip the
-    // inner vertex and use the previous/next outer vertices to close
-    // the gap. To keep the per-frame budget bounded, we don't issue a
-    // separate bevel fan — a 1-vertex miter spike that punches far
-    // outside the polygon is a rare pathological case (acute corner on
-    // a tiny polygon); the miter limit keeps the worst case bounded.
+    // direction. The miter offset grows as halfWidth/cos(θ/2) so the
+    // outer ring's chord midpoints stay halfWidth from the polygon —
+    // without this, coarsely-tessellated arcs (Δ ≳ 45°) render
+    // noticeably thinner than straight edges because the chord
+    // between two adjacent outer-ring vertices "caves in" between
+    // them. We clamp the miter LENGTH (not the scale) at
+    // kMiterLimit × halfWidth, where kMiterLimit = 1.2 means "band
+    // may grow up to 20% before bevel kicks in". Anything sharper
+    // bevels: the band stays attached to both adjacent edges but
+    // narrows locally at the corner, which keeps the overall stroke
+    // weight visually uniform instead of bulging at every vertex.
+    //
+    // Math: for unit-length edge normals n_prev, n_next the bisector
+    // has magnitude |n_prev+n_next| = 2·cos(θ/2) where θ is the turn
+    // angle at the vertex. cos(θ/2) = |bisector|/2, so the miter
+    // length = halfWidth/cos(θ/2) = 2·halfWidth/|bisector|.
     //
     // Winding: the OpenAir parser produces CCW polygons in lat/lon
     // (north-up). `camera.worldToClip` flips the y axis, so the
@@ -254,7 +306,10 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     // overlapping the fill. Acceptable for v1; add a winding flip if
     // it ever shows up wrong on device.
     constexpr float kOutlineWidthCssPx = 3.0f;
-    constexpr float kMiterLimit        = 4.0f;
+    // Band thickness may grow up to 10% before bevel kicks in.
+    // Anything sharper bevels so the stroke stays visually uniform
+    // instead of bulging at corners.
+    constexpr float kMiterLimit        = 1.1f;
     const float halfWidthClip = (camera.height > 0)
         ? (kOutlineWidthCssPx / static_cast<float>(camera.height))
         : 0.001f;
@@ -326,21 +381,22 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
             float bx = nxPrev + nxNext;
             float by = nyPrev + nyNext;
             const float blen = std::sqrt(bx * bx + by * by);
-            // Miter length = halfWidth / sin(theta/2) where theta is
-            // the corner angle; in practice the bisector length grows
-            // as the corner sharpens. With unit input normals, the
-            // bisector length = 2*cos(theta/2), so the miter scale
-            // (halfWidth / bisector length when bisector is
-            // normalised) is 1/(2*cos(theta/2)). Clamp the scale at
-            // kMiterLimit; for sharp corners this becomes a bevel
-            // (the ring is interrupted at the corner, producing a
-            // short straight cap rather than a long spike).
-            const float scale = (blen > 1e-6f)
-                ? (1.0f / blen) : 1.0f;
-            const float clampedScale = (scale > kMiterLimit)
-                ? kMiterLimit : scale;
-            const float offX = bx * halfWidthClip * clampedScale;
-            const float offY = by * halfWidthClip * clampedScale;
+            // Unit bisector direction. miterLen is the offset
+            // distance along that direction so the band's chord
+            // midpoints stay halfWidth from the polygon — without
+            // the /blen term, arcs render thinner than straight
+            // edges (the chord between two adjacent outer-ring
+            // vertices "caves in" between them). Clamp at
+            // kMiterLimit×halfWidth; above that we flat-cap to a
+            // bevel (band stays attached to both edges, narrows at
+            // the corner).
+            const float invB = (blen > 1e-6f) ? (1.0f / blen) : 0.0f;
+            const float maxMiter = kMiterLimit * halfWidthClip;
+            const float miterLen = (blen > 1e-6f)
+                ? std::min((2.0f * halfWidthClip) * invB, maxMiter)
+                : maxMiter;
+            const float offX = bx * invB * miterLen;
+            const float offY = by * invB * miterLen;
             // Outer = proj + offset, inner = proj - offset.
             const std::size_t base = 4 * i;
             vertexBuf_[base    ] = projX[i] + offX;
@@ -360,6 +416,13 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
         // two rings is filled with `out` (alpha 255 = solid).
         glDrawArrays(GL_TRIANGLE_STRIP, 0,
                      static_cast<GLsizei>(2 * polyN));
+#if !defined(AVIATION_HOST_BUILD)
+        if (diagN < 3) {
+            __android_log_print(ANDROID_LOG_INFO, "AirspaceRenderer",
+                "diag draw #%d: outline id=%u polyN=%u",
+                diagN, id, static_cast<unsigned>(polyN));
+        }
+#endif
     }
     if (outPosLoc >= 0) {
         glDisableVertexAttribArray(static_cast<GLuint>(outPosLoc));
@@ -368,6 +431,14 @@ bool AirspaceRenderer::drawFrame(const Camera& camera) noexcept {
     // the next subsystem (ObstacleRenderer) starts from a known state.
     // Each renderer that needs alpha should re-enable it explicitly.
     glDisable(GL_BLEND);
+#if !defined(AVIATION_HOST_BUILD)
+    if (diagN < 3) {
+        __android_log_print(ANDROID_LOG_INFO, "AirspaceRenderer",
+            "diag done: visible=%u fillProg=%u outProg=%u",
+            lastVisibleCount_, fillProg_, outProg_);
+        ++diagN;
+    }
+#endif
     return true;
 #endif
 }
@@ -456,12 +527,17 @@ bool AirspaceRenderer::ensureGlBuffers() noexcept {
         // resolve once at link time and cache. -1 means "not present"
         // and is cached so the per-frame draw loop skips the set.
         fillColorLoc_ = glGetUniformLocation(fillProg_, "u_color");
+        // Attribute location too — same lifecycle, but querying at
+        // first drawFrame is unreliable on Mali when the program has
+        // not had a chance to be bound yet. Cache immediately.
+        fillPosLoc_  = glGetAttribLocation(fillProg_, "a_pos");
     }
     if (outProg_ == 0u) {
         if (!compileProgram(kOutVertexSrc, kOutFragmentSrc, outProg_)) {
             return false;
         }
         outColorLoc_ = glGetUniformLocation(outProg_, "u_color");
+        outPosLoc_  = glGetAttribLocation(outProg_, "a_pos");
     }
     return true;
 }
