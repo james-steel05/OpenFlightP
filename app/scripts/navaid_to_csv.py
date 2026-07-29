@@ -9,7 +9,13 @@ Usage:
     python navaid_to_csv.py [--opmx <path>] [--out <path>]
 
 Defaults:
-    --opmx Mil Flight Mission Planner/ofmx_fa/ofmx_fa/isolated/ofmx_fa.ofmx
+    --opmx (none — caller must pass --opmx <path-to-ofmx_fa.ofmx>; the
+            upstream OpenFlightMaps Southern Africa (FA) snapshot can be
+            downloaded from https://openflightmaps.org and placed locally
+            before running this script. The shipped
+            app/src/main/assets/ZA-navaids.csv is already committed;
+            this script is only needed when refreshing from a new OFMX
+            snapshot.)
     --out  app/src/main/assets/ZA-navaids.csv
 
 Output columns (header row, comma-separated):
@@ -48,10 +54,11 @@ import xml.etree.ElementTree as ET
 
 # Default paths relative to repo root.
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-DEFAULT_OPMX = os.path.join(
-    REPO_ROOT,
-    "Mil Flight Mission Planner", "ofmx_fa", "ofmx_fa", "isolated", "ofmx_fa.ofmx",
-)
+# No default for --opmx. The shipped CSV is committed; this script only
+# needs to run when refreshing from a new OpenFlightMaps OFMX snapshot,
+# which the caller is expected to have placed somewhere on disk and will
+# pass explicitly via --opmx <path>.
+DEFAULT_OPMX = None
 DEFAULT_OUT = os.path.join(REPO_ROOT, "app", "src", "main", "assets", "ZA-navaids.csv")
 
 # Source wrappers we iterate. The C++ "Type" column is derived from

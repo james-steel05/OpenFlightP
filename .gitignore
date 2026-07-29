@@ -89,3 +89,10 @@ captures/
 check_apk.ps1
 DEBUG_LOGGING_TRACKER.md
 app/scripts/__pycache__/
+
+# One-off build logs and debug artefacts at the repo root. Anything
+# matching build*.log / verify_*.log is a transient scratch file
+# from a host-side gradle invocation; never ship these to a public
+# repo as they may embed local filesystem paths.
+/build.log
+/build*.log

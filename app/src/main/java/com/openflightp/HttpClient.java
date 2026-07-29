@@ -34,11 +34,12 @@ public class HttpClient {
      * (https://operations.osmfoundation.org/policies/tiles/) requires a
      * unique UA that includes a contact — we set the app name + version
      * so the policy is satisfied and the request is not rejected with
-     * 403. The email is a placeholder; replace with a real one in
-     * production builds.
+     * 403. The contact points at the upstream project repository; if
+     * you fork or redistribute, update the URL/email so OSM's abuse
+     * team can reach a real human.
      */
     private static final String USER_AGENT =
-            "OpenFlightP/1.0 (https://github.com/openflightp; contact@openflightp.example)";
+            "OpenFlightP/1.0 (+https://github.com/openflightp/openflightp)";
 
     /**
      * Fetches a URL and returns the raw response body bytes. Returns an

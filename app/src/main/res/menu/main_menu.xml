@@ -10,4 +10,6 @@
         android:title="Downloads" />
     <item android:id="@+id/menu_key"
         android:title="Key" />
+    <item android:id="@+id/menu_map_data"
+        android:title="Map Data" />
 </menu>

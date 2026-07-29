@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    "Map Data" / About side-drawer panel. Same shape as the Key side
+    drawer (view_key_panel.xml): FrameLayout root, scrim layer, panel
+    LinearLayout on the right edge with a header bar and a scrollable
+    content area. Slide-in / scrim animation is implemented in Java
+    (see MapDataSidePanel.java).
+
+    The content is a list of attribution entries — each one names an
+    upstream data source and the licence it is shared under. The
+    OSM, OpenFlightMaps, SACAA, and project-own-source entries are
+    required by the upstream licences' terms or by honest disclosure.
+
+    Each row is a layout/include pair so the section headers can have
+    different styling from the body rows. Rows live in the ScrollView
+    so the whole thing stays usable on small screens.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/map_data_panel_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:visibility="gone"
+    android:clickable="true"
+    android:focusable="true">
+
+    <View
+        android:id="@+id/map_data_panel_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#80000000"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <LinearLayout
+        android:id="@+id/map_data_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:orientation="vertical"
+        android:background="#FF101418"
+        android:elevation="8dp"
+        android:clickable="true"
+        android:focusable="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="8dp"
+            android:background="#FF1B2128">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Map Data"
+                android:textColor="#FFFFFFFF"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:fontFamily="sans-serif-medium" />
+
+            <TextView
+                android:id="@+id/map_data_panel_close"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#FFCCCCCC"
+                android:textSize="20sp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:contentDescription="Close" />
+
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fadingEdge="vertical"
+            android:fadingEdgeLength="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="8dp"
+                android:paddingBottom="24dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+
+                <!--
+                    Short intro line — sets the user's expectation
+                    that the rest of the panel is attribution +
+                    provenance, not configuration.
+                -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:layout_marginBottom="12dp"
+                    android:text="Aeronautical data and basemap attribution for OpenFlightP."
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp" />
+
+                <!-- ============ BASEMAP ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Basemap" />
+
+                <TextView
+                    android:id="@+id/map_data_basemap_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="OpenStreetMap" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="2dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="© OpenStreetMap contributors" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FF999999"
+                    android:textSize="12sp"
+                    android:text="Map data licensed under the Open Data Commons Open Database License 1.0 (ODbL). tile.openstreetmap.org is operated by the OpenStreetMap Foundation and is for non-commercial / personal use under the OSMF Tile Usage Policy. Commercial deployments must self-host tiles or use a paid provider." />
+
+                <!-- ============ AIRSPACES ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Airspaces" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="OpenFlightMaps (OFMX)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="2dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="openflightmaps.org · Open Data Commons licence" />
+
+                <TextView
+                    android:id="@+id/map_data_airspaces_meta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FF999999"
+                    android:textSize="12sp"
+                    android:text="Bundled ZA-airspaces.txt from the OFMX Southern Africa snapshot. Snapshot metadata shown in the panel." />
+
+                <!-- ============ AERODROMES / HELISTOPS ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Aerodromes &amp; Helistops" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="OpenFlightMaps (OFMX)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="openflightmaps.org · Open Data Commons licence. Derived via app/scripts/ofmx_to_csv.py and bundled as ZA-aerodromes.csv." />
+
+                <!-- ============ NAVAIDS ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Navaids (VOR / DME / NDB)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="OpenFlightMaps (OFMX)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="openflightmaps.org · Open Data Commons licence. Derived via app/scripts/navaid_to_csv.py and bundled as ZA-navaids.csv." />
+
+                <!-- ============ OBSTACLES ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Obstacles" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="South African Civil Aviation Authority (SACAA)" />
+
+                <TextView
+                    android:id="@+id/map_data_obstacles_meta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="2dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="Data downloaded — licence terms not published at source" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FF999999"
+                    android:textSize="12sp"
+                    android:text="Bundled ZA-obstacles.csv from the SACAA obstacle export. No explicit licence has been located at the source as of the build shown above; if you redistribute this app, verify SACAA's current terms or replace with a self-imported dataset." />
+
+                <!-- ============ OWNSHIP ICON ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Ownship icon" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="First-party (drawn by the project owner)" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="ownship_icon.png — 256×256 RGBA airplane silhouette. No upstream licence applies." />
+
+                <!-- ============ PROJECT ============ -->
+                <TextView
+                    style="@style/KeySectionHeader"
+                    android:text="Project" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="2dp"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:text="OpenFlightP" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:textColor="#FFCCCCCC"
+                    android:textSize="13sp"
+                    android:text="Rendering engine, tile cache, tessellator, and overlay stores are first-party. Vendored native libraries (libpng, libjpeg-turbo, SQLite, miniz, earcut) are statically linked under their respective permissive licences — see LICENSES.md." />
+
+            </LinearLayout>
+
+        </ScrollView>
+
+    </LinearLayout>
+
+</FrameLayout>

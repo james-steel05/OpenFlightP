@@ -73,6 +73,15 @@ public class MainActivity extends AppCompatActivity {
     private KeySidePanel keyPanel;
 
     /**
+     * Map Data / About side-drawer. Shows the per-source attribution
+     * required by the upstream data licences (OSM, OpenFlightMaps,
+     * SACAA). Lazily constructed on first show; the menu branch
+     * {@code showMainMenu}'s Map Data item delegates to
+     * {@link #showMapDataPanel()}.
+     */
+    private com.openflightp.ui.MapDataSidePanel mapDataPanel;
+
+    /**
      * Filter side drawer. Same pattern as the Key panel — lazily
      * inflated on first show, each switch pushes a bit flip through
      * to the engine via the JNI surface declared below.
@@ -1319,6 +1328,8 @@ public class MainActivity extends AppCompatActivity {
                 showDownloadList();
             } else if (id == R.id.menu_key) {
                 showKeyPanel();
+            } else if (id == R.id.menu_map_data) {
+                showMapDataPanel();
             }
             return true;
         });
@@ -1337,6 +1348,24 @@ public class MainActivity extends AppCompatActivity {
             keyPanel.hide();
         } else {
             keyPanel.show();
+        }
+    }
+
+    /**
+     * Open the Map Data / About side-drawer. Toggles if already
+     * showing. The panel shows the per-source attribution required
+     * by the upstream data licences; per-source snapshot / packaging
+     * dates are read from {@link #nativeDataSources()} on each show.
+     */
+    private void showMapDataPanel() {
+        if (mapDataPanel == null) {
+            mapDataPanel = new com.openflightp.ui.MapDataSidePanel(
+                this, (android.widget.FrameLayout) binding.getRoot());
+        }
+        if (mapDataPanel.isShowing()) {
+            mapDataPanel.hide();
+        } else {
+            mapDataPanel.show();
         }
     }
 
@@ -1756,6 +1785,14 @@ public class MainActivity extends AppCompatActivity {
     public static native boolean nativeOpenAirspacesDatabase(AssetManager mgr, String path);
     public static native void nativeCloseAirspacesDatabase();
     public static native String nativeAirspacesState();
+
+    /**
+     * Map Data / About side-drawer provenance summary. Each line is
+     * {@code "key|text"}; the panel reads {@code airspaces} and
+     * {@code obstacles} to populate the per-source attribution.
+     * Returns "engine-not-ready" before initGl.
+     */
+    public static native String nativeDataSources();
     public static native boolean nativeOpenObstaclesDatabase(AssetManager assetManager, String path);
     public static native boolean nativeOpenObstaclesDatabaseAsync(AssetManager assetManager, String path);
     public static native void nativeCloseObstaclesDatabase();

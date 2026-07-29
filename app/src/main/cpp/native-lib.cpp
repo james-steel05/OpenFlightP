@@ -49,12 +49,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/mman.h>
-#include <cerrno>
 
 #include "core/Engine.hpp"
 #include "core/OwnshipTracker.hpp"
@@ -62,8 +56,6 @@
 #include "geo/FlightPlan.hpp"
 #include "geometry/Quadtree.hpp"
 #include "geometry/Tessellator.hpp"
-#include "parser/AerodromeParser.hpp"
-#include "parser/AerodromeTypes.hpp"
 #include "parser/AirspaceTypes.hpp"
 #include "parser/ObstacleParser.hpp"
 #include "parser/ObstacleTypes.hpp"
@@ -110,19 +102,6 @@ aviation::geometry::Quadtree            g_obstacleTree;
 // Process-wide engine façade (M5 / Step 7). Lives for the lifetime of
 // the library; the render-loop JNI methods drive `g_engine` per frame.
 aviation::core::Engine                  g_engine;
-
-// Step 8 — last camera zoom written by nativeSetCamera, cached at the
-// JNI boundary. The original use was to let `nativeEnqueueScroll`
-// convert screen-pixel deltas into lat/lon deltas without crossing
-// the GL thread; the current scroll path consumes raw pixel deltas
-// and does the conversion on the engine side (see
-// Camera::applyPixelScroll), where it can use the camera's lat for
-// the Mercator cos(lat) factor. The variable is preserved as a
-// UI-thread snapshot of the current zoom — handy for any future JNI
-// path that needs the zoom without a JNI hop. Initialised to 11.0
-// (FAGC default) so any read before the first nativeSetCamera still
-// gets a sensible value.
-double g_currentZoom = 11.0;
 
 // Bridge the aviation::core C++ façade to the Java side.
 jstring makeJString(JNIEnv* env, const std::string& value) noexcept {
@@ -495,17 +474,11 @@ Java_com_openflightp_MainActivity_nativeDrawTiles(JNIEnv*, jclass) {
 // Replace the engine's camera state. `lat` is north-positive
 // (project convention; matches `geometry::kSAFrame{-35, -22, 16, 33}`
 // and the slippy inverse projection). `zoom` is clamped to
-// [kMinZoom, kMaxZoom] by the engine. Also cached in `g_currentZoom`
-// for the (legacy) pixel-to-degree ratio used by `nativeEnqueueScroll`
-// — the new code path consumes raw pixel deltas and does the
-// conversion on the engine side, but `g_currentZoom` remains as a
-// UI-thread snapshot for any future code that needs to know the
-// current zoom without a JNI hop.
+// [kMinZoom, kMaxZoom] by the engine.
 JNIEXPORT void JNICALL
 Java_com_openflightp_MainActivity_nativeSetCamera(JNIEnv*, jclass,
                                                   jdouble lat, jdouble lon,
                                                   jdouble zoom) {
-    g_currentZoom = static_cast<double>(zoom);
     g_engine.setCamera(static_cast<double>(lat),
                        static_cast<double>(lon),
                        static_cast<double>(zoom));
@@ -821,6 +794,39 @@ Java_com_openflightp_MainActivity_nativeObstaclesState(JNIEnv* env, jclass) {
                   "obstacles: %u visible / %u total",
                   static_cast<unsigned>(s.visible),
                   static_cast<unsigned>(s.total));
+    return env->NewStringUTF(buf);
+}
+
+// ---------------------------------------------------------------------------
+// Map Data / About side-drawer surface
+// ---------------------------------------------------------------------------
+//
+// Returns a multi-line provenance summary the Map Data panel renders.
+// Each line is one of:
+//   "airspaces|<text>"   — line shown under the OpenFlightMaps section
+//   "obstacles|<text>"   — line shown under the SACAA section
+//   "<key>|<text>"       — extensible for future categories
+//
+// Values are baked at build time so the panel can show them without
+// needing to parse the asset files at runtime:
+//   - airspaces: hard-coded snapshot identifier copied from the
+//     OFMX export's own header (the file ships with the OFMX
+//     "originator" / "created" stamps and we mirror them here so
+//     users can see exactly which snapshot the bundled airspace
+//     data came from).
+//   - obstacles: __DATE__ — the date this native library was
+//     compiled, which is the most defensible proxy for "the date
+//     the bundled SACAA obstacle CSV was packaged into this APK".
+//     The CSV has no SourceDate column that survives parse, so
+//     build-time stamping is the best signal we have.
+JNIEXPORT jstring JNICALL
+Java_com_openflightp_MainActivity_nativeDataSources(JNIEnv* env, jclass) {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+                  "airspaces|OpenFlightMaps OFMX snapshot: "
+                  "ofmx editor v1.0.62 (build 338), exported 14/06/2026 07:50:34 UTC\n"
+                  "obstacles|SACAA obstacle export bundled: %s",
+                  __DATE__);
     return env->NewStringUTF(buf);
 }
 

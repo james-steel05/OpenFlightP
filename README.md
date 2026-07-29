@@ -1,5 +1,12 @@
 # OpenFlightP
 
+> **Designed primarily for tablet use.** The layout assumes a landscape
+> screen large enough to keep the map area usable while several
+> on-screen controls and side-drawer panels are visible. The app will
+> install and run on a phone, but the side panels, alerts stack, and
+> map controls compete for a small screen and the experience is
+> cramped. A 7"+ tablet is the recommended form factor.
+
 An Android aviation moving-map app written in C++/OpenGL ES 3.0 with a
 Java/Kotlin activity shell. It overlays aeronautical data — airspaces,
 obstacles, aerodromes, helistops, navaids, flight plans — on top of an
@@ -34,7 +41,26 @@ and a few "known issues" called out below.
 - **Alerts** — proximity alerts to airspaces and obstacles (see
   `docs/superpowers/plans/2026-07-26-alerts.md`).
 
-## Build
+## Install a pre-built APK
+
+If you just want to run the app on a tablet without setting up a
+build environment, ask the project owner (`james-steel05`) for the
+latest `app-debug.apk` file (WhatsApp, email, Google Drive, etc.).
+On the tablet:
+
+1. Save the `.apk` to the device (e.g. via the email attachment or
+   the Drive app).
+2. Open the file from the tablet's Files / Downloads app.
+3. Android will prompt "Install unknown app" — tap Settings, allow
+   installs from the source you used, return, and tap Install.
+
+The APK is signed with the Android debug keystore so any device can
+install it without additional certificates. It is **not** published
+on the Play Store or any other public app store; distribution is
+deliberately one-to-one so the default OpenStreetMap tile URL stays
+within the OSMF Tile Usage Policy's personal-use envelope.
+
+## Build from source
 
 Android Studio with the NDK side-by-side. The C++ side uses CMake
 under `app/`; the Java side is a standard Gradle project.
@@ -43,6 +69,9 @@ under `app/`; the Java side is a standard Gradle project.
 # from repo root
 ./gradlew :app:assembleDebug
 ```
+
+The resulting APK lands at
+`app/build/outputs/apk/debug/app-debug.apk`.
 
 Open the project in Android Studio and let it sync — the bundled
 Gradle wrapper and CMakeLists pick up the host dependencies
@@ -97,23 +126,57 @@ app/src/main/
     ui/         MapRenderer, side panels, alerts, downloads,
                 flight plan list
   res/          layouts, themes, icons (adaptive + legacy)
-  assets/       ownship_icon.png, *.mbtiles bundled tiles
+  assets/       ZA-airspaces.txt, ZA-obstacles.csv, ZA-aerodromes.csv,
+                ZA-navaids.csv, ownship_icon.png, sdf_atlas.bin,
+                *.mbtiles bundled tiles (downloaded at runtime)
 docs/
+  manual/       end-user manual (see docs/manual/user-manual.md)
   superpowers/  design notes, plans, and progress
 ```
 
+For end-user instructions on installing, using, and troubleshooting the
+app, see **[`docs/manual/user-manual.md`](docs/manual/user-manual.md)**.
+
 ## Data sources
 
-Aeronautical data is loaded from CSVs and OpenAir-format text in the
-`Mil Flight Mission Planner/` directory (kept on disk, not in source
-control — see `.gitignore`). The aerodrome/helistop directory CSV
-*is* committed because it's small and useful for offline testing.
+All aeronautical data the app uses at runtime is **bundled in the APK**
+under `app/src/main/assets/`. The C++ / Java sides never read from any
+external directory on disk; they call `AAssetManager_open()` against
+the APK asset table.
+
+| Asset | Source | Notes |
+|-------|--------|-------|
+| `ZA-airspaces.txt` | OpenFlightMaps OFMX (open-flightmaps.org), FA region | OFMX `ofmx editor v1.0.62 (build 338)`, exported 14/06/2026; Open Data Commons licence |
+| `ZA-obstacles.csv` | SACAA (South African Civil Aviation Authority) obstacle export | 39,942 records; no explicit licence — see "Map data" panel in app |
+| `ZA-aerodromes.csv` | OpenFlightMaps OFMX, FA region | Derived via `app/scripts/ofmx_to_csv.py`; Open Data Commons licence |
+| `ZA-navaids.csv` | OpenFlightMaps OFMX, FA region | Derived via `app/scripts/navaid_to_csv.py`; Open Data Commons licence |
+| `ownship_icon.png` | First-party (drawn by the project owner) | 256×256 RGBA airplane silhouette |
+| `sdf_atlas.bin` | First-party, generated at build prep | 256×256 RGBA8 SDF for the hand-rolled 5×7 font (`app/scripts/sdf_atlas_gen.py`) |
+
+**Nothing reaches into the local filesystem at runtime.** The
+`Mil Flight Mission Planner/` directory referenced by some older
+design notes is the on-disk workspace where the original raw OPMX /
+OpenAir / SOF / NASADEM downloads lived; that directory is gitignored
+and is not read by the engine, the JNI bridge, or any build step. It
+is only consulted by the offline conversion scripts (`ofmx_to_csv.py`,
+`navaid_to_csv.py`) when the user explicitly chooses to refresh the
+bundled CSVs from a fresh OpenFlightMaps snapshot — and even then,
+the scripts require the caller to pass `--opmx <path>` explicitly.
 
 Voluminous datasets intentionally NOT in this repo:
 - NASADEM HGT (terrain elevation, multi-GB)
-- OFMX feature aerodromes
-- OpenAir airspaces
-- MBTiles basemaps
+- Raw OFMX / OpenAir / SOF downloads (the upstream from which the
+  bundled assets were derived)
+- MBTiles basemaps (downloaded at runtime via the regional downloader)
+
+### Map basemap
+
+The default basemap raster source is OpenStreetMap (`tile.openstreetmap.org`),
+subject to the OSMF Tile Usage Policy — fine for personal / hobby use,
+NOT licensed for commercial production. For commercial deployment, swap
+the URL in `TileProvider.cpp` and `RegionalDownloader.cpp` to a
+self-hosted tile server or a paid provider (Mapbox, Stadia, Thunderforest,
+MapTiler, etc.).
 
 ## Known issues
 
@@ -129,5 +192,27 @@ Voluminous datasets intentionally NOT in this repo:
 
 ## License
 
-Personal project. No license declared — treat as all-rights-reserved
-unless the owner (james-steel05) specifies otherwise.
+MIT — see [`LICENSE`](LICENSE) for the full text.
+
+**What this means in practice:**
+
+- You can use this code in personal, commercial, open-source, or
+  proprietary products without restriction.
+- You can modify it, redistribute it, and sell it.
+- The copyright notice + permission notice in `LICENSE` must travel
+  with any copy or substantial portion of the source. (For binary
+  distributions, ship `LICENSE` alongside the binary — most apps
+  bundle it in an in-app "Open Source Licences" page.)
+- No patent grant, no copyleft, no source-disclosure obligation.
+
+**Attribution:** If this project is used in a product or service, an
+attribution to OpenFlightP in the product's or service's About /
+Credits / Acknowledgements screen is **appreciated but not required**.
+The "OpenFlightP" name is not a registered trademark; you're free to
+use it in product credits.
+
+**Data attribution is a separate matter.** The bundled aeronautical
+datasets (airspaces, obstacles, aerodromes, navaids) come from
+third-party sources (OpenFlightMaps / openAIP, SACAA) under their own
+licences — those obligations still apply. See the in-app **Map Data**
+panel or the table in §Data sources above.
